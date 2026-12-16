@@ -175,6 +175,7 @@ export function OrdersAdmin({
                       >
                         {o.payment_status === "PAID" && o.paid_method ? L.board.paidVia(o.paid_method) : o.payment_status === "PENDING" ? L.board.unpaid : L.pay.status[o.payment_status]}
                       </span>
+                      {o.refund_review && <span className="rounded-full bg-st-cancel px-2 py-0.5 text-[0.65rem] font-bold text-white">{L.flow.refundReview}</span>}
                     </div>
                   </td>
                   <td className={`px-4 py-3 text-right font-semibold tabular-nums ${o.status === "CANCELLED" ? "text-ink-4 line-through" : ""}`}>{formatCents(o.total_cents)}</td>

@@ -7,7 +7,12 @@ export interface Settings {
   tax_rate_bps: number;
   tax_label: string;
   promo_popup: PromoPopupSettings;
+  /** Default estimated preparation time for a newly accepted order (5-minute steps). */
+  default_prep_minutes: number;
 }
+
+import { validPrepMinutes } from "@/lib/eta";
+export { PREP_MIN, PREP_MAX, PREP_STEP, validPrepMinutes } from "@/lib/eta";
 
 const POPUP_MODES = ["every_visit", "once_per_session", "off"] as const;
 
@@ -23,6 +28,7 @@ export async function getSettings(): Promise<Settings> {
     tax_rate_bps: Number.isInteger(bps) && bps >= 0 && bps <= 5000 ? bps : TAX_RATE_BPS,
     tax_label: typeof map.get("tax_label") === "string" ? (map.get("tax_label") as string) : "HST",
     promo_popup: popupOf(map.get("promo_popup")),
+    default_prep_minutes: validPrepMinutes(Number(map.get("default_prep_minutes"))) ? Number(map.get("default_prep_minutes")) : 15,
   };
 }
 

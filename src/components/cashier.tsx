@@ -156,6 +156,7 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
   const { lang, s } = useStaffLang();
   const [method, setMethod] = useState<PayMethod>("CASH");
   const [custom, setCustom] = useState("");
+  const [received, setReceived] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -166,6 +167,10 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
   const tip: TipChoice = tipCents > 0 ? { customCents: tipCents } : null;
   const totals = computeTotals(o.subtotal_cents, o.tax_rate_bps, method, tip);
   const due = o.subtotal_cents + o.tax_cents + totals.tipCents + (method === "CASH" ? totals.roundingCents : 0);
+  // Cash: what the customer handed over (blank = exact amount). Card: always exact cents.
+  const receivedCents = received.trim() ? Math.round((Number(received.replace(",", ".")) || 0) * 100) : due;
+  const tooLow = method === "CASH" && receivedCents < due;
+  const F = s.flow;
 
   const confirm = async () => {
     setBusy(true);
@@ -173,7 +178,7 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
     try {
       await api(`/api/payments/${o.id}`, {
         method: "POST",
-        json: { action: "confirm", method, tipCents: method === "CARD" ? tipCents : 0, note: note.trim() || null },
+        json: { action: "confirm", method, tipCents: method === "CARD" ? tipCents : 0, note: note.trim() || null, ...(method === "CASH" ? { receivedCents } : {}) },
       });
       onDone();
     } catch (e) {
@@ -251,9 +256,35 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
           </div>
         </dl>
 
+        {method === "CASH" && (
+          <div>
+            <p className="label">{F.cashReceived}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                className="input max-w-40 tabular-nums"
+                inputMode="decimal"
+                placeholder={(due / 100).toFixed(2)}
+                value={received}
+                onChange={(e) => setReceived(e.target.value.replace(/[^0-9.,]/g, ""))}
+                data-testid="cash-received"
+              />
+              {[due, Math.ceil(due / 500) * 500, Math.ceil(due / 1000) * 1000, Math.ceil(due / 2000) * 2000]
+                .filter((v, i, a) => a.indexOf(v) === i)
+                .map((v) => (
+                  <button key={v} type="button" className="btn-ghost btn-sm tabular-nums" onClick={() => setReceived((v / 100).toFixed(2))}>
+                    {v === due ? F.exact : formatCents(v, lang)}
+                  </button>
+                ))}
+            </div>
+            <p className={`mt-1.5 text-sm font-semibold ${tooLow ? "text-st-cancel" : "text-ink-2"}`} data-testid="cash-change">
+              {tooLow ? F.receivedTooLow : F.change(formatCents(receivedCents - due, lang))}
+            </p>
+          </div>
+        )}
+
         <input className="input" placeholder={s.cashier.note} value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
         {error && <p className="rounded-xl bg-st-cancel-bg p-3 text-sm text-st-cancel">{error}</p>}
-        <button className="btn-leaf btn-xl w-full" disabled={busy} onClick={confirm}>
+        <button className="btn-leaf btn-xl w-full" disabled={busy || tooLow} onClick={confirm}>
           ✓ {method === "CASH" ? s.cashier.confirmCash(formatCents(due, lang)) : s.cashier.confirmCard(formatCents(due, lang))}
         </button>
       </div>

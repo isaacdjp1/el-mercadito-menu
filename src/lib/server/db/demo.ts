@@ -15,7 +15,7 @@ import { takesPayments } from "@/lib/types";
  * Use Supabase (see README) for anything real or multi-instance.
  */
 
-const CURRENT_VERSION = 6;
+const CURRENT_VERSION = 7;
 
 interface DemoState {
   version: number;
@@ -103,6 +103,8 @@ function freshState(): DemoState {
       promotions: [],
       promotion_products: [],
       initial_setup: [setupRow(SEED_DEMO_STAFF)],
+      push_subscriptions: [],
+      push_config: [],
     },
     credentials: [],
   };
@@ -282,6 +284,28 @@ function upgrade(state: DemoState): boolean {
     // Twin of 20261221000000_initial_setup.sql: a demo that already has a Boss is set up.
     for (const e of t.employees) e.primary_admin_slot ??= null;
     t.initial_setup ??= [setupRow(t.employees.some((e) => e.role === "ADMIN"))];
+  }
+  if (state.version < 7) {
+    // Twin of 20261222000000_order_flow_push.sql (additive; only NULLs are filled).
+    for (const o of t.orders) {
+      o.refund_review ??= false;
+      o.prep_minutes ??= null;
+      o.prep_started_at ??= null;
+      o.prep_updated_at ??= null;
+      o.prep_updated_by ??= null;
+      o.cancel_reason ??= null;
+      if (o.accepted_at === undefined || o.accepted_at === null) {
+        const first = t.station_tickets
+          .filter((x) => x.order_id === o.id && x.accepted_at)
+          .sort((a, b) => String(a.accepted_at).localeCompare(String(b.accepted_at)))[0];
+        o.accepted_at = first?.accepted_at ?? null;
+        o.accepted_by = first?.accepted_by ?? null;
+      }
+    }
+    t.push_subscriptions ??= [];
+    t.push_config ??= [];
+    if (!t.app_settings.some((x) => x.key === "default_prep_minutes"))
+      t.app_settings.push({ key: "default_prep_minutes", value: 15, updated_at: new Date().toISOString(), updated_by: null });
   }
   state.version = CURRENT_VERSION;
   return true;
@@ -507,6 +531,14 @@ export const demoDb: Db = {
       completed_at: null,
       cancelled_at: null,
       cancelled_by: null,
+      accepted_by: null,
+      accepted_at: null,
+      cancel_reason: null,
+      refund_review: false,
+      prep_minutes: null,
+      prep_started_at: null,
+      prep_updated_at: null,
+      prep_updated_by: null,
       ...input.order,
     };
     const stations = [...new Set(input.items.map((i) => i.station))];

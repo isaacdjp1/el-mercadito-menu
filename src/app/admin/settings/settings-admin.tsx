@@ -7,11 +7,23 @@ import { formatCents } from "@/lib/config";
 import { PageHeader } from "../shell";
 import { SoundSettings } from "./sound-settings";
 
-export function SettingsAdmin({ initial, sound }: { initial: { tax_rate_bps: number; tax_label: string }; sound: Parameters<typeof SoundSettings>[0]["initial"] }) {
+export function SettingsAdmin({ initial, sound }: { initial: { tax_rate_bps: number; tax_label: string; default_prep_minutes: number }; sound: Parameters<typeof SoundSettings>[0]["initial"] }) {
   const { lang, s } = useStaffLang();
   const [rate, setRate] = useState((initial.tax_rate_bps / 100).toString());
   const [label, setLabel] = useState(initial.tax_label);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [prep, setPrep] = useState(initial.default_prep_minutes);
+  const [prepMsg, setPrepMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const savePrep = async () => {
+    setPrepMsg(null);
+    try {
+      const r = await api<{ default_prep_minutes: number }>("/api/admin/settings", { method: "PATCH", json: { default_prep_minutes: prep } });
+      setPrep(r.default_prep_minutes);
+      setPrepMsg({ ok: true, text: s.settings.saved });
+    } catch (e) {
+      setPrepMsg({ ok: false, text: (e as Error).message });
+    }
+  };
   const bps = Math.round(parseFloat(rate.replace(",", ".") || "0") * 100);
 
   const save = async () => {
@@ -52,6 +64,26 @@ export function SettingsAdmin({ initial, sound }: { initial: { tax_rate_bps: num
             </div>
           </div>
           {msg && <p className={`mt-3 text-sm ${msg.ok ? "text-leaf" : "text-st-cancel"}`}>{msg.text}</p>}
+        </section>
+
+        <section className="card p-6" data-testid="default-prep">
+          <h2 className="font-display text-2xl font-medium">{s.flow.defaultPrep}</h2>
+          <p className="mt-1 text-sm text-ink-3">{s.flow.defaultPrepHelp}</p>
+          <div className="mt-5 flex flex-wrap items-center gap-3">
+            <button className="btn-ghost btn-sm min-w-11" disabled={prep <= 5} onClick={() => setPrep(prep - 5)}>
+              −5
+            </button>
+            <span className="min-w-20 text-center font-display text-3xl font-medium tabular-nums">
+              {prep} <span className="text-base text-ink-3">{s.flow.min}</span>
+            </span>
+            <button className="btn-ghost btn-sm min-w-11" disabled={prep >= 240} onClick={() => setPrep(prep + 5)}>
+              +5
+            </button>
+            <button className="btn-primary ml-auto" onClick={savePrep} disabled={prep === initial.default_prep_minutes && !prepMsg}>
+              {s.common.save}
+            </button>
+          </div>
+          {prepMsg && <p className={`mt-3 text-sm ${prepMsg.ok ? "text-leaf" : "text-st-cancel"}`}>{prepMsg.text}</p>}
         </section>
 
         <section className="card p-6">

@@ -22,6 +22,7 @@ export async function PATCH(req: Request) {
           .object({ mode: z.enum(["every_visit", "once_per_session", "off"]), sequence: z.boolean() })
           .strict()
           .optional(),
+        default_prep_minutes: z.number().int().min(5).max(240).multipleOf(5).optional(),
       })
       .strict()
       .parse(await req.json());

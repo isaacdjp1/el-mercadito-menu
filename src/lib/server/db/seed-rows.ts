@@ -178,4 +178,4 @@ export function buildSeedExtras(categories: Pick<Category, "id" | "slug">[], pro
   return { extras, extra_links };
 }
 
-export const DEFAULT_SETTINGS = { tax_rate_bps: 1300, tax_label: "HST", promo_popup: { mode: "once_per_session", sequence: false } };
+export const DEFAULT_SETTINGS = { tax_rate_bps: 1300, tax_label: "HST", promo_popup: { mode: "once_per_session", sequence: false }, default_prep_minutes: 15 };

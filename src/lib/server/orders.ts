@@ -6,6 +6,8 @@ import { computeTotals } from "@/lib/pricing";
 import { allocateCents, isPromoLive, promoBundlePrice } from "@/lib/promo";
 import { randomUUID } from "node:crypto";
 import { getSettings } from "./settings";
+import { notifyOrder } from "./push";
+import { cancelOrderWithReason } from "./order-flow";
 import type {
   ModifierGroup,
   ModifierOption,
@@ -344,6 +346,12 @@ export async function getCustomerOrder(id: string, token: string) {
       paid_at: order.paid_at,
       notes: order.notes,
       customer_name: order.customer_name,
+      accepted_at: order.accepted_at ?? null,
+      prep_minutes: order.prep_minutes ?? null,
+      prep_started_at: order.prep_started_at ?? null,
+      ready_at: order.ready_at,
+      completed_at: order.completed_at,
+      cancelled_at: order.cancelled_at,
     },
     tickets: tickets.map((t) => ({ station: t.station, status: t.status })),
     items: items.map((i) => ({
@@ -395,6 +403,10 @@ export async function getStationBoard(station: Station) {
       payment_method_selected: o?.payment_method_selected ?? null,
       payment_status: o?.payment_status ?? "PENDING",
       paid_method: o?.paid_method ?? null,
+      order_status: o?.status ?? t.status,
+      order_accepted_at: o?.accepted_at ?? null,
+      prep_minutes: o?.prep_minutes ?? null,
+      prep_started_at: o?.prep_started_at ?? null,
     };
   });
   return {
@@ -614,35 +626,33 @@ async function recomputeOrder(orderId: string, employeeId: string | null) {
   else if (max >= rank.PREPARING) next = "PREPARING";
   else if (max >= rank.ACCEPTED) next = "ACCEPTED";
   else next = "NEW";
+  // Accepted at the counter before any station took its ticket.
+  if (next === "NEW" && order.accepted_at) next = "ACCEPTED";
   if (next === order.status) return;
   const now = new Date().toISOString();
   const patch: Partial<Order> = { status: next };
   if (next === "READY") patch.ready_at = order.ready_at ?? now;
   if (next === "COMPLETED") Object.assign(patch, { completed_at: now, ready_at: order.ready_at ?? now });
-  await d.update("orders", { id: orderId }, patch);
+  // A station accepting its ticket also accepts the order (once) and starts the estimate.
+  if (rank[next] >= rank.ACCEPTED && !order.accepted_at) {
+    const { default_prep_minutes } = await getSettings();
+    Object.assign(patch, {
+      accepted_at: now,
+      accepted_by: employeeId,
+      prep_minutes: order.prep_minutes ?? default_prep_minutes,
+      prep_started_at: order.prep_started_at ?? now,
+    });
+  }
+  // Conditional on the status we read: concurrent recomputes write once.
+  const won = await d.update("orders", { id: orderId, status: order.status }, patch);
+  if (!won.length) return;
   await log({ order_id: orderId, employee_id: employeeId, action: `ORDER_${next}`, from_status: order.status, to_status: next });
+  if (order.status === "NEW" && rank[next] >= rank.ACCEPTED) notifyOrder(orderId, next === "READY" ? "ready" : "accepted");
+  else if (next === "READY") notifyOrder(orderId, "ready");
+  else if (next === "COMPLETED") notifyOrder(orderId, "completed");
 }
 
-export async function cancelOrder(staff: StaffSession, orderId: string, reason?: string) {
-  const d = db();
-  const order = (await d.select("orders", { id: orderId }))[0];
-  if (!order) throw new HttpError(404, "Order not found");
-  if (order.status === "COMPLETED" || order.status === "CANCELLED")
-    throw new HttpError(409, `Order is already ${order.status}`);
-  if (order.payment_status === "PAID")
-    throw new HttpError(409, "This order has been paid. Refund the payment before cancelling.", "REFUND_FIRST");
-  const now = new Date().toISOString();
-  await d.update(
-    "orders",
-    { id: orderId },
-    {
-      status: "CANCELLED",
-      cancelled_at: now,
-      cancelled_by: staff.id,
-      ...(order.payment_status === "PENDING" ? { payment_status: "CANCELLED" as const } : {}),
-    },
-  );
-  await d.update("station_tickets", { order_id: orderId, status: { neq: "COMPLETED" } }, { status: "CANCELLED" });
-  await d.update("order_items", { order_id: orderId, status: { neq: "COMPLETED" } }, { status: "CANCELLED" });
-  await log({ order_id: orderId, employee_id: staff.id, action: "ORDER_CANCELLED", from_status: order.status, to_status: "CANCELLED", details: reason || null });
+/** Boss cancellation from Admin → Orders: same rules and history as the counter. */
+export async function cancelOrder(staff: StaffSession, orderId: string, reason: string) {
+  return cancelOrderWithReason(staff, orderId, reason);
 }

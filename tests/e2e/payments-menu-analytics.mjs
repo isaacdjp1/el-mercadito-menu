@@ -195,10 +195,14 @@ r = await A(`/api/payments/${cardCustom.order.id}`, { method: "POST", json: { ac
 ok(r.status === 200 && r.data.order.payment_status === "REFUNDED", "admin refunds an order");
 ok((await S2(`/api/payments/${cardNoTip.order.id}`, { method: "POST", json: { action: "refund", reason: "x" } })).status === 403, "Barista (non-admin) cannot refund");
 r = await A(`/api/admin/orders/${cashOrder.order.id}`, { method: "POST", json: { action: "cancel" } });
-ok(r.status === 409, "paid order cannot be cancelled without refund");
-r = await A(`/api/admin/orders/${pending1.order.id}`, { method: "POST", json: { action: "cancel" } });
+ok(r.status === 400, "cancelling requires a reason");
+r = await A(`/api/admin/orders/${cashOrder.order.id}`, { method: "POST", json: { action: "cancel", reason: "Customer left" } });
+const cpo = (await A(`/api/admin/orders/${cashOrder.order.id}`)).data.order;
+ok(r.status === 200 && cpo.status === "CANCELLED" && cpo.payment_status === "PAID" && cpo.refund_review === true,
+  "cancelling a PAID order keeps the payment and flags a refund review (no automatic refund)", cpo);
+r = await A(`/api/admin/orders/${pending1.order.id}`, { method: "POST", json: { action: "cancel", reason: "Duplicate order" } });
 const pc = (await A(`/api/admin/orders/${pending1.order.id}`)).data.order;
-ok(pc.payment_status === "CANCELLED", "cancelling an unpaid order marks its payment CANCELLED");
+ok(pc.payment_status === "CANCELLED" && pc.cancel_reason === "Duplicate order", "cancelling an unpaid order marks its payment CANCELLED and keeps the reason");
 
 section("12–15. Analytics reconcile with confirmed payments");
 const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto" }).format(new Date());

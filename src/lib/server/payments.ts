@@ -14,6 +14,8 @@ export const confirmPaymentSchema = z.object({
    */
   tipCents: z.number().int().min(0).max(MAX_TIP_CENTS).optional().nullable(),
   note: z.string().trim().max(200).optional().nullable(),
+  /** Cash handed over by the customer (to record change). Card: ignored, the exact amount is charged. */
+  receivedCents: z.number().int().min(0).max(10_000_00).optional().nullable(),
 });
 
 /**
@@ -40,16 +42,33 @@ export async function confirmPayment(staff: StaffSession, orderId: string, body:
   const exact = order.subtotal_cents + order.tax_cents;
   const roundingCents = body.method === "CASH" ? totals.totalCents - exact : 0;
   const tipCents = body.method === "CARD" ? totals.tipCents : 0;
+  const totalCents = exact + tipCents + roundingCents;
+  // Cash: what was handed over (must cover the rounded total). Card: exact cents.
+  const received = body.method === "CASH" ? (body.receivedCents ?? totalCents) : totalCents;
+  if (received < totalCents) throw new HttpError(400, "The cash received is less than the amount due", "RECEIVED_TOO_LOW");
   try {
-    return await d.confirmPayment({
+    const paid = await d.confirmPayment({
       orderId,
       method: body.method,
       tipCents,
       roundingCents,
-      totalCents: exact + tipCents + roundingCents,
+      totalCents,
       employeeId: staff.id,
       note: body.note || null,
     });
+    await d.update("payments", { order_id: orderId, kind: "PAYMENT" }, { received_cents: received });
+    if (body.method === "CASH")
+      await d.insert("order_activity", {
+        order_id: orderId,
+        ticket_id: null,
+        item_id: null,
+        employee_id: staff.id,
+        action: "CASH_RECEIVED",
+        from_status: null,
+        to_status: null,
+        details: `received ${received}¢ · change ${received - totalCents}¢`,
+      });
+    return paid;
   } catch (e) {
     if (e instanceof Error && /NOT_PENDING/.test(e.message))
       throw new HttpError(409, "Payment was already recorded for this order", "NOT_PENDING");
@@ -60,7 +79,10 @@ export async function confirmPayment(staff: StaffSession, orderId: string, body:
 export async function refundPayment(staff: StaffSession, orderId: string, reason: string | null) {
   if (staff.role !== "ADMIN") throw new HttpError(403, "Only an administrator can refund payments");
   try {
-    return await db().refundPayment(orderId, staff.id, reason);
+    const order = await db().refundPayment(orderId, staff.id, reason);
+    // A refund resolves any open refund review of a cancelled paid order.
+    if (order.refund_review) return (await db().update("orders", { id: orderId }, { refund_review: false }))[0] ?? order;
+    return order;
   } catch (e) {
     if (e instanceof Error && /NOT_PAID/.test(e.message))
       throw new HttpError(409, "Only paid orders can be refunded", "NOT_PAID");

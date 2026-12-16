@@ -28,6 +28,7 @@ export function OrderDetail({ id, realtime, staff }: { id: string; realtime: Rea
   const [d, setD] = useState<Detail | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [reason, setReason] = useState("");
+  const [reviewNote, setReviewNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => setD(await api<Detail>(`/api/admin/orders/${id}`)), [id]);
   useEffect(() => {
@@ -61,6 +62,49 @@ export function OrderDetail({ id, realtime, staff }: { id: string; realtime: Rea
           </>
         }
       />
+
+      {(o.cancel_reason || o.refund_review || o.accepted_at || o.prep_minutes) && (
+        <section className="card mb-6 grid gap-2 p-5 text-sm" data-testid="order-flow-summary">
+          {o.accepted_at && <p>{L.flow.acceptedBy(who(o.accepted_by ?? null), clock(o.accepted_at))}</p>}
+          {o.prep_minutes && (
+            <p>
+              ⏲ {L.flow.estimate}: <b>{o.prep_minutes} {L.flow.min}</b>
+            </p>
+          )}
+          {o.cancel_reason && (
+            <p className="text-st-cancel">
+              ✕ {O.cancel}: <b>{o.cancel_reason}</b> · {who(o.cancelled_by)}
+            </p>
+          )}
+          {o.refund_review && (
+            <div className="rounded-xl bg-amber-50 p-3 ring-1 ring-amber-300" data-testid="refund-review">
+              <p className="font-bold text-amber-900">⚠ {L.flow.refundReview}</p>
+              <p className="mt-1 text-amber-900">{L.flow.refundReviewHint}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button className="btn-danger btn-sm" onClick={() => setRefundOpen(true)}>
+                  {L.cashier.refund}
+                </button>
+                <input className="input max-w-xs py-1.5 text-sm" placeholder={L.flow.closeReviewNote} value={reviewNote} maxLength={300} onChange={(e) => setReviewNote(e.target.value)} />
+                <button
+                  className="btn-ghost btn-sm"
+                  disabled={reviewNote.trim().length < 3}
+                  onClick={async () => {
+                    try {
+                      await api(`/api/admin/orders/${id}`, { method: "POST", json: { action: "close_review", note: reviewNote.trim() } });
+                      setReviewNote("");
+                      load();
+                    } catch (e) {
+                      setError((e as Error).message);
+                    }
+                  }}
+                >
+                  {L.flow.closeReview}
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
 
       <div className="grid gap-6 xl:grid-cols-3">
         <div className="grid gap-6 xl:col-span-2">
@@ -330,13 +374,15 @@ export function OrderDetail({ id, realtime, staff }: { id: string; realtime: Rea
       <Modal open={cancelOpen} onClose={() => setCancelOpen(false)} title={O.cancelTitle(o.order_number)}>
         <div className="grid gap-4 p-6">
           <p className="text-sm text-ink-2">{O.cancelHint}</p>
-          <input className="input" placeholder={O.reason} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} />
+          <input className="input" placeholder={L.flow.cancelReason} value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} />
+          {o.payment_status === "PAID" && <p className="text-sm font-semibold text-amber-900">⚠ {L.flow.cancelPaidWarn}</p>}
           {error && <p className="rounded-xl bg-st-cancel-bg p-3 text-sm text-st-cancel">{error}</p>}
           <button
             className="btn bg-st-cancel text-white"
+            disabled={reason.trim().length < 3}
             onClick={async () => {
               try {
-                await api(`/api/admin/orders/${id}`, { method: "POST", json: { action: "cancel", reason } });
+                await api(`/api/admin/orders/${id}`, { method: "POST", json: { action: "cancel", reason: reason.trim() } });
                 setCancelOpen(false);
                 load();
               } catch (e) {

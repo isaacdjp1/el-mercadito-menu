@@ -278,6 +278,39 @@ export interface Order {
   completed_at: string | null;
   cancelled_at: string | null;
   cancelled_by: string | null;
+  /** Who accepted the order at the counter (or the first station to accept a ticket), and when. */
+  accepted_by?: string | null;
+  accepted_at?: string | null;
+  /** Reason the employee gave when cancelling. */
+  cancel_reason?: string | null;
+  /** Paid order that was cancelled: the Boss must review a refund. Never refunded automatically. */
+  refund_review?: boolean;
+  /** Estimated preparation time (5-minute steps) counted from prep_started_at. */
+  prep_minutes?: number | null;
+  prep_started_at?: string | null;
+  prep_updated_at?: string | null;
+  prep_updated_by?: string | null;
+}
+
+/** A browser push endpoint for one order (server only). */
+export interface PushSubscriptionRow {
+  id: string;
+  order_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  lang: Lang;
+  created_at: string;
+  last_sent_at: string | null;
+  failures: number;
+}
+
+/** VAPID key pair generated on first use (server only; the private key never leaves the server). */
+export interface PushConfig {
+  id: number;
+  vapid_public_key: string;
+  vapid_private_key: string;
+  created_at: string;
 }
 
 export interface StationTicket {
@@ -406,6 +439,8 @@ export interface Payment {
   recorded_by: string;
   note: string | null;
   created_at: string;
+  /** Cash actually handed over (change = received − amount). Card: the amount charged. */
+  received_cents?: number | null;
 }
 
 export interface AppSetting {
@@ -437,6 +472,8 @@ export interface TableRow {
   promotions: Promotion;
   promotion_products: PromotionProduct;
   initial_setup: InitialSetup;
+  push_subscriptions: PushSubscriptionRow;
+  push_config: PushConfig;
 }
 export type TableName = keyof TableRow;
 
@@ -448,6 +485,11 @@ export interface TicketView extends StationTicket {
   payment_method_selected: PayMethod | null;
   payment_status: PaymentStatus;
   paid_method: PayMethod | null;
+  /** The whole order (all stations): status, acceptance and preparation estimate. */
+  order_status: Status;
+  order_accepted_at: string | null;
+  prep_minutes: number | null;
+  prep_started_at: string | null;
 }
 
 export interface MenuData {

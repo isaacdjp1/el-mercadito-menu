@@ -3,7 +3,9 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import type { PaymentStatus, PayMethod, SelectedExtra, SelectedModifier, Station, Status } from "@/lib/types";
 import { formatCents } from "@/lib/config";
-import { api } from "@/lib/client/hooks";
+import { api, useNow } from "@/lib/client/hooks";
+import { etaOf, minutesLeft, readyClock } from "@/lib/eta";
+import type { Dict, Lang } from "@/lib/i18n";
 import { StatusPill, Wordmark } from "@/components/ui";
 import { LangSwitch } from "@/app/menu/customer-menu";
 import { useLang } from "@/lib/client/use-lang";
@@ -27,6 +29,12 @@ interface CustomerOrder {
     paid_at: string | null;
     notes: string | null;
     customer_name: string | null;
+    accepted_at: string | null;
+    prep_minutes: number | null;
+    prep_started_at: string | null;
+    ready_at: string | null;
+    completed_at: string | null;
+    cancelled_at: string | null;
   };
   tickets: { station: Station; status: Status }[];
   items: {
@@ -65,8 +73,20 @@ export function OrderStatusView({ id, token, tableCode }: { id: string; token: s
     const iv = setInterval(() => {
       if (document.visibilityState === "visible") load();
     }, 4000);
-    return () => clearInterval(iv);
+    // A push for this order arrived: refresh at once.
+    const onMsg = (e: MessageEvent) => {
+      if (e.data?.type === "order-update") load();
+    };
+    const onVisible = () => document.visibilityState === "visible" && load();
+    navigator.serviceWorker?.addEventListener("message", onMsg);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(iv);
+      navigator.serviceWorker?.removeEventListener("message", onMsg);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [load]);
+  const now = useNow(15000);
 
   const status = data?.order.status ?? "NEW";
   const stepIdx = STEPS.indexOf(status);
@@ -93,6 +113,8 @@ export function OrderStatusView({ id, token, tableCode }: { id: string; token: s
             <h1 className={`mt-4 font-display text-3xl font-medium ${status === "READY" ? "text-leaf" : ""}`}>{t.statusTitle[status]}</h1>
             <p className="mx-auto mt-2 max-w-sm text-ink-3">{t.statusHelp[status]}</p>
           </section>
+
+          <Estimate o={data.order} status={status} now={now} lang={lang} t={t} />
 
           {status !== "CANCELLED" && (
             <ol className="mt-8 flex items-center gap-1.5" aria-label="Progress">
@@ -197,6 +219,8 @@ export function OrderStatusView({ id, token, tableCode }: { id: string; token: s
             );
           })()}
 
+          {status !== "CANCELLED" && status !== "COMPLETED" && <OrderNotifications id={id} token={token} lang={lang} t={t} />}
+
           {tableCode && (
             <Link href={`/menu?table=${encodeURIComponent(tableCode)}`} className="btn-ghost btn-xl mt-6 w-full">
               {t.orderMore}
@@ -205,5 +229,135 @@ export function OrderStatusView({ id, token, tableCode }: { id: string; token: s
         </>
       )}
     </main>
+  );
+}
+
+/** Estimated preparation time, expected ready time and a live countdown (stops at READY). */
+function Estimate({ o, status, now, lang, t }: { o: CustomerOrder["order"]; status: Status; now: number; lang: Lang; t: Dict }) {
+  const eta = etaOf(o);
+  if (status === "NEW")
+    return (
+      <p className="mt-6 rounded-2xl bg-paper p-4 text-center text-sm font-semibold text-ink-2" data-testid="eta-waiting">
+        {t.track.waiting}
+      </p>
+    );
+  if ((status === "ACCEPTED" || status === "PREPARING") && eta && o.prep_minutes)
+    return (
+      <section className="mt-6 rounded-2xl border-2 border-leaf/30 bg-leaf-l/40 p-5 text-center" aria-live="polite" data-testid="eta">
+        <p className="font-semibold">{t.track.preparing}</p>
+        <p className="mt-2" data-testid="eta-minutes">{t.track.prepTime(o.prep_minutes)}</p>
+        <p className="font-display text-2xl font-medium" data-testid="eta-clock">{t.track.readyAt(readyClock(eta, lang).replace(/ /g, "\u00a0"))}</p>
+        <p className="mt-1 text-sm text-ink-3" data-testid="eta-left">{t.track.minutesLeft(minutesLeft(eta, now))}</p>
+        <p className="mt-2 text-xs text-ink-4">{t.track.estimateNote}</p>
+      </section>
+    );
+  if ((status === "READY" || status === "COMPLETED") && o.ready_at)
+    return (
+      <p className="mt-6 text-center text-sm font-semibold text-leaf" data-testid="eta-stopped">
+        {t.track.readyTime(readyClock(o.ready_at, lang))}
+      </p>
+    );
+  return null;
+}
+
+type NotifState = "checking" | "unsupported" | "ios" | "denied" | "off" | "on" | "working" | "failed";
+
+function keyBytes(b64: string) {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+
+/**
+ * Opt-in web push for this order. The browser permission prompt appears only
+ * after the customer taps the button, never on its own, and never again once
+ * they have answered. Without push the page keeps polling.
+ */
+function OrderNotifications({ id, token, lang, t }: { id: string; token: string; lang: Lang; t: Dict }) {
+  const N = t.notif;
+  const [state, setState] = useState<NotifState>("checking");
+  const storeKey = `push:${id}`;
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+      let next: NotifState;
+      if (!supported) {
+        const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+        next = ios ? "ios" : "unsupported";
+      } else if (Notification.permission === "denied") next = "denied";
+      else {
+        const reg = await navigator.serviceWorker.getRegistration("/");
+        const sub = await reg?.pushManager.getSubscription();
+        next = sub && localStorage.getItem(storeKey) === sub.endpoint && Notification.permission === "granted" ? "on" : "off";
+      }
+      if (alive) setState(next);
+    })().catch(() => alive && setState("off"));
+    return () => {
+      alive = false;
+    };
+  }, [storeKey]);
+
+  const enable = async () => {
+    setState("working");
+    try {
+      const perm = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+      if (perm !== "granted") return setState(perm === "denied" ? "denied" : "off");
+      const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+      await navigator.serviceWorker.ready;
+      const { publicKey } = await api<{ publicKey: string }>("/api/push/key");
+      const opts = { userVisibleOnly: true, applicationServerKey: keyBytes(publicKey) };
+      let sub = await reg.pushManager.getSubscription();
+      const current = sub?.options.applicationServerKey;
+      if (sub && current && btoa(String.fromCharCode(...new Uint8Array(current))) !== btoa(String.fromCharCode(...opts.applicationServerKey))) {
+        // Made with an older server key: replace it.
+        await sub.unsubscribe();
+        sub = null;
+      }
+      if (!sub) sub = await reg.pushManager.subscribe(opts);
+      const j = sub.toJSON();
+      await api(`/api/orders/${id}/push`, { method: "POST", json: { token, endpoint: j.endpoint, keys: j.keys, lang } });
+      localStorage.setItem(storeKey, sub.endpoint);
+      setState("on");
+    } catch {
+      setState("failed");
+    }
+  };
+
+  const disable = async () => {
+    setState("working");
+    try {
+      const reg = await navigator.serviceWorker.getRegistration("/");
+      const sub = await reg?.pushManager.getSubscription();
+      if (sub) await api(`/api/orders/${id}/push`, { method: "DELETE", json: { token, endpoint: sub.endpoint } });
+      // The browser subscription itself stays: it may serve this phone's other orders.
+      localStorage.removeItem(storeKey);
+      setState("off");
+    } catch {
+      setState("failed");
+    }
+  };
+
+  if (state === "checking") return null;
+  const note =
+    state === "unsupported" ? N.unsupported : state === "ios" ? N.iosHint : state === "denied" ? N.denied : state === "failed" ? N.failed : state === "on" ? N.on : null;
+  return (
+    <section className="card mt-4 p-5" data-testid="notif" data-state={state}>
+      <p className="eyebrow">🔔 {N.title}</p>
+      {(state === "off" || state === "working") && <p className="mt-2 text-sm text-ink-3">{N.explain}</p>}
+      {note && <p className={`mt-2 text-sm ${state === "on" ? "font-semibold text-leaf" : "text-ink-3"}`}>{note}</p>}
+      {(state === "off" || state === "failed") && (
+        <button className="btn-primary btn-xl mt-4 w-full" onClick={enable} data-testid="notif-enable">
+          {N.enable}
+        </button>
+      )}
+      {state === "working" && <p className="mt-4 text-center text-sm text-ink-3">{N.working}</p>}
+      {state === "on" && (
+        <button className="btn-ghost mt-3 w-full" onClick={disable} data-testid="notif-disable">
+          {N.disable}
+        </button>
+      )}
+    </section>
   );
 }

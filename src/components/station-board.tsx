@@ -11,6 +11,8 @@ import { useStaffLang } from "@/lib/client/use-lang";
 import { LangSwitch } from "@/app/menu/customer-menu";
 import type { StaffDict } from "@/lib/i18n-staff";
 import { localized, pick } from "@/lib/localized";
+import { asPayable, CancelOrderDialog, CounterView, PayBadge, PrepControl, type CounterData } from "@/components/order-controls";
+import { ConfirmPayment } from "@/components/cashier";
 
 interface BoardData {
   tickets: TicketView[];
@@ -41,12 +43,21 @@ export function StationBoard({
   const { process: processAlerts, markOwn, fresh } = alerts;
   const now = useNow(10000);
   const isBar = station === "BARISTA";
+  const [view, setView] = useState<"tickets" | "orders">("tickets");
+  const [counter, setCounter] = useState<CounterData | null>(null);
+  const [paying, setPaying] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const d = await api<BoardData>(`/api/station/${station.toLowerCase()}`);
+      const [d, c] = await Promise.all([
+        api<BoardData>(`/api/station/${station.toLowerCase()}`),
+        // The counter (whole orders, payments) is the Barista's; Kitchen never loads it.
+        station === "BARISTA" ? api<CounterData>("/api/counter") : Promise.resolve(null),
+      ]);
       processAlerts(d.tickets);
       setData(d);
+      setCounter(c);
       setError(null);
     } catch (e) {
       const err = e as Error & { status?: number };
@@ -59,7 +70,14 @@ export function StationBoard({
     const id = setTimeout(load, 0);
     return () => clearTimeout(id);
   }, [load]);
-  const live = useLive(realtime, ["station_tickets", "order_items", "orders"], load);
+  const live = useLive(realtime, isBar ? ["station_tickets", "order_items", "orders", "payments"] : ["station_tickets", "order_items", "orders"], load);
+  const showToast = (m: string) => {
+    setToast(m);
+    setTimeout(() => setToast(null), 4500);
+  };
+  const orderOf = (id: string) => counter?.orders.find((o) => o.id === id) ?? null;
+  const payingOrder = paying ? orderOf(paying) : null;
+  const cancellingOrder = cancelling ? orderOf(cancelling) : null;
 
   const names = useMemo(() => Object.fromEntries((data?.employees ?? []).map((e) => [e.id, e.full_name])), [data]);
   const colleagues = (data?.employees ?? []).filter((e) => e.active && (e.role === station || e.role === "ADMIN"));
@@ -111,7 +129,22 @@ export function StationBoard({
             </span>
           </div>
 
-          <div className="flex rounded-full bg-snow/10 p-1 text-sm">
+          {isBar && (
+            <div className="flex rounded-full bg-snow/10 p-1 text-sm" role="tablist">
+              {(
+                [
+                  ["tickets", L.flow.ticketsView],
+                  ["orders", L.flow.ordersView],
+                ] as const
+              ).map(([k, label]) => (
+                <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)} data-testid={`view-${k}`} className={`rounded-full px-4 py-1.5 font-semibold transition ${view === k ? "bg-snow text-ink" : "text-snow/70"}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className={`flex rounded-full bg-snow/10 p-1 text-sm ${isBar && view === "orders" ? "invisible" : ""}`}>
             {(
               [
                 ["all", B.all],
@@ -165,6 +198,10 @@ export function StationBoard({
 
       {error && <p className="m-5 rounded-xl bg-st-cancel-bg p-3 text-sm text-st-cancel">{error}</p>}
 
+      {isBar && view === "orders" ? (
+        <CounterView data={counter} staff={staff} reload={load} toast={showToast} />
+      ) : (
+      <>
       <main className="grid gap-5 p-5 lg:grid-cols-3">
         {cols.map((c) => (
           <section key={c.key} className="min-w-0">
@@ -191,6 +228,11 @@ export function StationBoard({
                   onItem={itemAct}
                   L={L}
                   lang={lang}
+                  canPay={isBar && staff.can_take_payments && !!orderOf(t.order_id)}
+                  onPay={() => setPaying(t.order_id)}
+                  onCancel={isBar ? () => setCancelling(t.order_id) : undefined}
+                  onReload={load}
+                  onError={showToast}
                 />
               ))}
             </div>
@@ -205,11 +247,34 @@ export function StationBoard({
         {showDone && (
           <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
             {done.map((t) => (
-              <TicketCard key={t.id} t={t} me={staff} names={names} colleagues={colleagues} isBar={isBar} now={now} busy={busy} fresh={false} onTicket={ticketAct} onItem={itemAct} L={L} lang={lang} />
+              <TicketCard key={t.id} t={t} me={staff} names={names} colleagues={colleagues} isBar={isBar} now={now} busy={busy} fresh={false} onTicket={ticketAct} onItem={itemAct} L={L} lang={lang} canPay={isBar && staff.can_take_payments && !!orderOf(t.order_id)} onPay={() => setPaying(t.order_id)} onReload={load} onError={showToast} />
             ))}
           </div>
         )}
       </section>
+      </>
+      )}
+
+      {payingOrder && (
+        <ConfirmPayment
+          order={asPayable(payingOrder)}
+          onClose={() => setPaying(null)}
+          onDone={async () => {
+            setPaying(null);
+            await load();
+          }}
+        />
+      )}
+      {cancellingOrder && (
+        <CancelOrderDialog
+          order={cancellingOrder}
+          onClose={() => setCancelling(null)}
+          onDone={async () => {
+            setCancelling(null);
+            await load();
+          }}
+        />
+      )}
 
       <AlertToasts toasts={alerts.toasts} dismiss={alerts.dismiss} />
       {toast && (
@@ -268,9 +333,19 @@ function TicketCard({
   onItem,
   L,
   lang,
+  canPay,
+  onPay,
+  onCancel,
+  onReload,
+  onError,
 }: {
   L: StaffDict;
   lang: "en" | "es";
+  canPay?: boolean;
+  onPay?: () => void;
+  onCancel?: () => void;
+  onReload: () => void;
+  onError: (m: string) => void;
   t: TicketView;
   me: StaffSession;
   names: Record<string, string>;
@@ -305,17 +380,12 @@ function TicketCard({
           <p className="font-display text-4xl leading-none font-medium tabular-nums">#{t.order_number}</p>
           <p className="mt-1.5 text-lg font-semibold">{t.table_name.replace(/^Table/, L.common.table)}</p>
           {t.customer_name && <p className="text-sm text-ink-3">{B.forName(t.customer_name)}</p>}
-          {t.payment_status !== "CANCELLED" && (
-            <p
-              data-testid="pay-badge"
-              className={`mt-1.5 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-bold ${
-                t.payment_status === "PAID" ? "bg-leaf-l text-leaf-dp" : t.payment_status === "REFUNDED" ? "bg-st-cancel-bg text-st-cancel" : "bg-paper text-ink-2"
-              }`}
-              title={B.payAt}
-            >
-              {t.payment_status === "PAID" && t.paid_method ? B.paidVia(t.paid_method) : t.payment_status === "REFUNDED" ? L.pay.status.REFUNDED : B.unpaid}
-            </p>
-          )}
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            <PayBadge status={t.payment_status} method={t.paid_method} />
+            {isBar && t.payment_status === "PAID" && t.paid_method && (
+              <span className="text-[0.7rem] font-extrabold text-leaf-dp uppercase" data-testid="already-paid">✓ {L.flow.alreadyPaid(t.paid_method)}</span>
+            )}
+          </div>
         </div>
         <div className="flex flex-col items-end gap-1.5 text-right">
           <StatusPill status={t.status} label={L.status[t.status]} big />
@@ -414,10 +484,29 @@ function TicketCard({
 
       <footer className="grid gap-2 p-4">
         {t.status === "NEW" && (
-          <button className="btn btn-xl w-full bg-st-new text-white hover:brightness-110" disabled={!!busy} onClick={() => onTicket(t, "accept")}>
-            {isBusy(`${t.id}:accept`) ? B.accepting : B.accept}
+          <button className="btn btn-xl w-full bg-st-new text-white hover:brightness-110" disabled={!!busy} onClick={() => onTicket(t, "accept")} data-testid="ticket-accept">
+            {isBusy(`${t.id}:accept`) ? B.accepting : isBar ? `✓ ${L.flow.acceptOrder}` : B.accept}
           </button>
         )}
+        {t.order_accepted_at && t.prep_minutes && (t.order_status === "ACCEPTED" || t.order_status === "PREPARING") && t.status !== "COMPLETED" && t.status !== "CANCELLED" && (
+          <PrepControl key={`${t.order_id}-${t.prep_minutes}`} orderId={t.order_id} minutes={t.prep_minutes} startedAt={t.prep_started_at} onSaved={onReload} onError={onError} compact />
+        )}
+        {(canPay && t.payment_status === "PENDING") || (onCancel && t.order_status !== "COMPLETED" && t.order_status !== "CANCELLED") ? (
+          <div className="grid grid-cols-2 gap-2">
+            {canPay && t.payment_status === "PENDING" ? (
+              <button className="btn-leaf" onClick={onPay} data-testid="ticket-pay">
+                $ {L.flow.markPaid}
+              </button>
+            ) : (
+              <span />
+            )}
+            {onCancel && t.order_status !== "COMPLETED" && t.order_status !== "CANCELLED" && (
+              <button className="btn-ghost text-st-cancel" onClick={onCancel} data-testid="ticket-cancel">
+                {L.flow.cancelOrder}
+              </button>
+            )}
+          </div>
+        ) : null}
         {canWork && t.status === "ACCEPTED" && (
           <button className="btn btn-xl w-full bg-st-prep text-white hover:brightness-110" disabled={!!busy} onClick={() => onTicket(t, "start")}>
             {B.startPreparing}

@@ -3,7 +3,7 @@
 // Run:       npm run test:db
 import { PGlite } from "@electric-sql/pglite";
 import fs from "node:fs";
-const [init, pay, cashier, staff, final, promos, grants, setup] = process.argv.slice(2).map((f) => fs.readFileSync(f, "utf8"));
+const [init, pay, cashier, staff, final, promos, grants, setup, flow] = process.argv.slice(2).map((f) => fs.readFileSync(f, "utf8"));
 let pass = 0, fail = 0;
 const ok = (c, m, x) => { if (c) { pass++; console.log("  ✓", m); } else { fail++; console.log("  ✗", m, x === undefined ? "" : JSON.stringify(x)); } };
 const throws = async (fn) => { try { await fn(); return false; } catch { return true; } };
@@ -290,22 +290,60 @@ ok(await throws(() => db.query(`update employees set role = 'BARISTA' where id =
 ok(n(await as("anon", null, "select id from employees")) === 0, "anon still can't read employees");
 ok((await db.query(`select count(*)::int c from orders`)).rows[0].c > 0 && (await db.query(`select count(*)::int c from employees where primary_admin_slot is null`)).rows[0].c >= 3, "orders and existing staff untouched");
 
-section("Fresh database: all 8 before the menu is seeded");
+section("9/9 Order acceptance, cancellation review, preparation estimate, web push");
+const accBefore = (await db.query(`select id from orders where id in (select order_id from station_tickets where accepted_at is not null) limit 1`)).rows;
+const totalsBefore = (await db.query(`select sum(total_cents)::int s, count(*)::int c from orders`)).rows[0];
+const paysBefore9 = (await db.query(`select count(*)::int c from payments`)).rows[0].c;
+await db.exec(flow); await db.exec(flow);
+ok(true, "9/9 applied and re-run");
+const after9 = (await db.query(`select sum(total_cents)::int s, count(*)::int c from orders`)).rows[0];
+ok(after9.s === totalsBefore.s && after9.c === totalsBefore.c && (await db.query(`select count(*)::int c from payments`)).rows[0].c === paysBefore9, "orders and payments untouched (count and totals)");
+if (accBefore.length) {
+  const acc = (await db.query(`select o.accepted_at, (select min(accepted_at) from station_tickets where order_id=o.id) t from orders o where o.id=$1`, [accBefore[0].id])).rows[0];
+  ok(acc.accepted_at !== null && +acc.accepted_at === +acc.t, "backfill: acceptance = first ticket accepted", acc);
+}
+ok((await db.query(`select count(*)::int c from orders where refund_review`)).rows[0].c === 0, "no order flagged for refund review by the migration");
+ok((await db.query(`select value from app_settings where key='default_prep_minutes'`)).rows[0]?.value === 15, "default preparation estimate: 15 minutes");
+const o9 = (await db.query(`select id from orders limit 1`)).rows[0].id;
+ok(await throws(() => db.query(`update orders set prep_minutes = 7 where id=$1`, [o9])), "estimate must be a multiple of 5");
+ok(await throws(() => db.query(`update orders set prep_minutes = 0 where id=$1`, [o9])), "estimate can't be 0 or negative");
+ok(await throws(() => db.query(`update orders set prep_minutes = 245 where id=$1`, [o9])), "estimate is capped at 240 minutes");
+await db.query(`update orders set prep_minutes = 20 where id=$1`, [o9]);
+ok(true, "a valid estimate (20 min) is accepted");
+ok(await throws(() => db.query(`update orders set cancel_reason = repeat('x', 301) where id=$1`, [o9])), "cancellation reason is limited to 300 characters");
+ok(await throws(() => db.query(`update payments set received_cents = -1`)), "cash received can't be negative");
+await db.query(`insert into push_subscriptions(order_id, endpoint, p256dh, auth) values ($1, 'https://fcm.googleapis.com/fcm/send/x', $2, 'authauthauth')`, [o9, "p".repeat(40)]);
+ok(await throws(() => db.query(`insert into push_subscriptions(order_id, endpoint, p256dh, auth) values ($1, 'https://fcm.googleapis.com/fcm/send/x', $2, 'authauthauth')`, [o9, "p".repeat(40)])), "one subscription per order and endpoint");
+ok(await throws(() => db.query(`insert into push_subscriptions(order_id, endpoint, p256dh, auth) values ($1, 'http://evil.test/x', $2, 'authauthauth')`, [o9, "p".repeat(40)])), "push endpoints must be https");
+await db.query(`insert into push_config(vapid_public_key, vapid_private_key) values ('pub','priv')`);
+ok(await throws(() => db.query(`insert into push_config(id, vapid_public_key, vapid_private_key) values (2,'a','b')`)), "push_config holds a single key pair");
+for (const tbl of ["push_subscriptions", "push_config"]) {
+  ok(n(await as("anon", null, `select * from ${tbl}`)) === "ERR" || n(await as("anon", null, `select * from ${tbl}`)) === 0, `anon cannot read ${tbl}`);
+  const bossRead = await as("authenticated", users.admin, `select * from ${tbl}`);
+  ok(bossRead === "ERR" || bossRead.length === 0, `even the Boss cannot read ${tbl} through the API (server only)`);
+  ok(!(await priv(db, "anon", tbl, "SELECT")) && !(await priv(db, "authenticated", tbl, "SELECT")) && !(await priv(db, "authenticated", tbl, "INSERT")), `browsers have no privileges on ${tbl}`);
+}
+ok(n(await as("anon", null, "select * from orders")) === 0, "anon still can't read orders (cancel reasons, estimates)");
+const rr = await as("authenticated", users.cook, `update orders set refund_review=false, prep_minutes=60 returning id`);
+ok(rr === "ERR" || rr.length === 0, "blocked: staff change estimate or refund review through the API (server only)", rr);
+
+section("Fresh database: all 9 before the menu is seeded");
 const fresh = new PGlite();
 await fresh.exec(`create role anon; create role authenticated; create role service_role;
   create schema auth; create table auth.users (id uuid primary key);
   create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.uid', true),'')::uuid $$;
   create schema storage; create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
   create publication supabase_realtime;`);
-for (const m of [init, pay, cashier, staff, final, promos, grants, setup]) await fresh.exec(m);
+for (const m of [init, pay, cashier, staff, final, promos, grants, setup, flow]) await fresh.exec(m);
 // Like a Supabase project created with "Grant API access to new tables automatically" OFF: no grants but ours.
 ok(await priv(fresh, "anon", "products", "SELECT") && await priv(fresh, "authenticated", "station_tickets", "SELECT") && !(await priv(fresh, "anon", "products", "INSERT")), "fresh project: browsers can read (RLS applies) but not write");
 ok(await priv(fresh, "service_role", "products", "INSERT") && (await fresh.query(`select has_sequence_privilege('service_role','public.order_number_seq','USAGE') v`)).rows[0].v, "fresh project: the server can write and number orders");
 ok(!(await fresh.query(`select has_function_privilege('anon','place_order(jsonb)','EXECUTE') v`)).rows[0].v && (await fresh.query(`select has_function_privilege('anon','current_staff_role()','EXECUTE') v`)).rows[0].v, "fresh project: anon can't call place_order but can evaluate RLS");
-ok((await fresh.query(`select count(*)::int c from modifier_groups`)).rows[0].c === 0, "all 8 apply on an empty database; modifiers come from the seed script, not the migration");
+ok((await fresh.query(`select count(*)::int c from modifier_groups`)).rows[0].c === 0, "all 9 apply on an empty database; modifiers come from the seed script, not the migration");
 ok((await fresh.query(`select count(*)::int c from roles`)).rows[0].c === 3, "roles: ADMIN, KITCHEN, BARISTA");
 const fst = (await fresh.query(`select completed_at, claimed_at, failed_attempts from initial_setup`)).rows;
 ok(fst.length === 1 && fst[0].completed_at === null && fst[0].claimed_at === null && fst[0].failed_attempts === 0, "empty database: initial setup is open (no Boss yet)", fst);
 ok(!(await priv(fresh, "anon", "initial_setup", "SELECT")) && await priv(fresh, "anon", "products", "SELECT"), "fresh project: initial_setup stays private even with default grants");
+ok(!(await priv(fresh, "anon", "push_subscriptions", "SELECT")) && !(await priv(fresh, "authenticated", "push_config", "SELECT")) && await priv(fresh, "service_role", "push_subscriptions", "INSERT"), "fresh project: push tables are server only");
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
