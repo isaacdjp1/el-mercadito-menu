@@ -1,0 +1,111 @@
+# El Mercadito — launch checklist
+
+Updated 2026-12-16. **Deployed to production** at https://el-mercadito-menu-six.vercel.app (Vercel team
+IC Restaurando, project `el-mercadito-menu`, region yul1, Hobby plan). Supabase project `el-mercadito-menu`
+has migrations 1–8 applied (verified by query), public sign-up disabled and the setup code issued; the live
+`/setup` reports database, schema, auth and storage OK. The two Boss accounts are not created yet.
+Each remaining step waits for the owner's go-ahead.
+
+## Local verification (all passing)
+
+| Check | Result |
+|---|---|
+| `npm run typecheck` | clean |
+| `npm run lint` | 0 errors (6 intentional `window.location` warnings: full reloads after sign-in/out) |
+| `npm run build` | passes |
+| `npm run test:unit` | 23 / 23 notifications + MP3 · 29 / 29 promotion pricing + flyer validation · 9 / 9 setup code |
+| `npm run test:db` | 144 / 144 (all 8 migrations on PGlite over legacy data, re-run, RLS, fresh DB) |
+| `npm run test:setup` | 96 / 96 (first-run setup of the two Bosses on an empty database, production build) |
+| `npm run test:e2e` | payments/menu/analytics 107 / 107 · station workflow all pass · accounts 132 / 132 · final features 113 / 113 · menu & promotions 94 / 94 |
+| Browser | phone (375 px), tablet (768 px), desktop (1280 px), EN and ES: kitchen, barista, counter, My hours, Boss attendance, staff form, sound settings, customer menu; offer popup → ORDER NOW → cart → order → Spanish kitchen ticket; `/manage`; `/admin/promotions` |
+
+Demo data is reset to a clean state (6 accounts, 6 tables, menu, no orders, payments, shifts or custom sound).
+
+## 1. Supabase project
+
+- [x] Project **`el-mercadito-menu`**, region **Canada (Central), ca-central-1**, created by the owner.
+- [x] Migrations 1–7 applied in order in the SQL editor (each verified byte-for-byte before running):
+  21 tables, all with RLS; buckets `product-images`, `notification-sounds`, `promotion-flyers`; 16 tables in
+  Realtime; browsers read-only; `place_order` server-only.
+- [x] **Authentication → Sign In / Providers → "Allow new users to sign up" turned off** (verified after reload).
+- [x] Migration 8 `supabase/migrations/20261221000000_initial_setup.sql` applied (verified: 22 tables, all
+  with RLS; `initial_setup` private to the server; primary-slot column and unique index; setup open).
+- [x] One-time setup code issued 2026-12-16, valid until 2026-12-30: only its hash is in the database; the
+  code is in the owner's private file `.data/SETUP-CODE-el-mercadito-menu.txt` (delete it after the setup).
+  Re-issue if needed: `npm run setup:code` (infrastructure).
+
+## 2. Connection (no keys typed by hand)
+
+- [ ] In Vercel, connect the Supabase project with the official integration (Vercel → Integrations →
+  Supabase → `el-mercadito-menu`). It provides the URL, public key and secret key to the server. The app
+  accepts the integration's variable names. The secret key never reaches a browser.
+- Optional: `PUBLIC_BASE_URL` (final HTTPS origin; otherwise the site's own address is used),
+  `SESSION_SECRET` (otherwise derived from the secret key), `STAFF_LOGIN_DOMAIN`.
+- Do not set `DEMO_*` or `SHOW_DEMO_LOGINS` in production.
+
+## 3. First visit: the two Boss accounts (in the website)
+
+- [ ] Open the site: it goes to **`/setup`** ("EL MERCADITO — INITIAL SETUP"). The **Connection** box must
+  show ✓ for keys, database, database version, sign-in and storage (checked live). If it shows ✗, the
+  message says what is missing.
+- [ ] **CREATE ADMINISTRATOR ACCOUNT** → setup code → Boss 1 → Boss 2 → number of tables → **Create both**.
+  The setup also loads the published menu, extras and the tables into the empty database.
+- [ ] Both Bosses sign in at `/login` (email or username). `/setup` is closed for good.
+- [ ] **Staff & accounts** → create the Barista and Kitchen accounts (temporary password or private
+  invitation link, language, permissions). No terminal, no `.env` editing.
+
+## 4. Owner review before opening
+
+- [ ] Menu descriptions still say "sourdough toast" / "bacon or sausage" (The Canuck, Smashed Avocado,
+  French Omelette, BLT, Deli, Veggie). Update the text in Admin → Menu & products.
+- [ ] "Both (bacon & sausage)" is $0.00: set a surcharge if one applies.
+- [ ] **Almond and Soy milk are $0.00** and **yogurt instead of potatoes is $0.00**: no published price was
+  available. Set the surcharges in Admin → Menu & products → Modifier groups. Oat stays +$0.50.
+- [ ] Regular / decaf is offered on Frappe too (assumed espresso-based). Unlink it if the Frappe is made
+  without espresso.
+- [ ] Check which drinks take milk and leave out any milk a drink can't be made with ("Options offered").
+- [ ] Decide each Barista's **Can manage promotions** permission (Staff & accounts). Station product
+  creation is on by default for Kitchen and Barista; switch it off per person if not wanted.
+- [ ] Create the first promotions and the popup setting in Admin → Promotions & Specials.
+- [ ] Upload dish photos (none were available from the old site).
+- [ ] Optional: upload the new-order MP3 (≤ 3 MB, ≤ 5 s) in Admin → Settings.
+
+## 5. Vercel
+
+- [x] Project `el-mercadito-menu` in team IC Restaurando, deployed with the Vercel CLI; `vercel.json` pins
+  framework `nextjs` and region `yul1` (Montréal, next to Supabase ca-central-1). `.vercelignore` keeps
+  `.env*`, `.data` and local uploads out of the upload.
+- [x] Supabase connected through the official integration (Supabase org integrations → Vercel), 18 vars in
+  Production. Redeploy after any variable change.
+- [ ] Hobby is for non-commercial use: move the team to Pro before real trading.
+- [ ] Attach the domain, HTTPS only, then set `PUBLIC_BASE_URL`.
+- [ ] Smoke test on the real domain: Boss sign-in, place a test order from a table QR, accept it on the
+  kitchen tablet (sound plays), take payment as a Barista, check the order in Analytics, clock in/out.
+  Then refund or cancel the test order.
+
+## 6. Domain and QR codes
+
+- [ ] The domain must be final **before** printing: QR codes encode `PUBLIC_BASE_URL/menu?table=CODE`.
+  Codes are permanent per table; renaming a table doesn't change its QR.
+- [ ] Print from Admin → Tables & QR (PNG, ZIP or `/print/tables`).
+
+## 7. Station devices
+
+- [ ] Keep kitchen and barista tablets plugged in, awake (no auto-lock) and on the board page.
+- [ ] Tap "Turn on order sounds" once after each browser start (browser autoplay rule).
+
+## Known limitations
+
+- **No push notifications.** Sounds play only while a staff screen is open (background tabs included).
+  Nothing plays when the browser is closed or the device sleeps.
+- **Customer notes are not translated**; they show as typed.
+- `CASHIER` remains a value in the Postgres `staff_role` enum (Postgres can't drop enum values) but is
+  blocked by a check constraint and has no `roles` row.
+- **Time clock is attendance only**, not payroll. Shifts open more than 16 h need Boss review.
+  Signing out doesn't clock out.
+- Demo mode uses one-process SSE. Production uses Supabase Realtime with RLS (staff receive only their
+  station's tickets), plus a 20-second polling fallback.
+- The PGlite migration tests can't emulate Supabase Auth or Storage internals. Verify sign-in, an MP3
+  upload and a flyer upload once on the real project.
+- Flyers that aren't 9:16 are accepted with a warning and shown whole (letterboxed), never cropped.
+- Staff-made products have no per-product tax; the global tax applies (as for every product).

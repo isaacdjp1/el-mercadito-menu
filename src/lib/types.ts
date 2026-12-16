@@ -1,0 +1,498 @@
+// Shared domain types. Column names match the Postgres schema in
+// supabase/migrations so the same rows flow through demo and Supabase modes.
+
+export type Role = "ADMIN" | "KITCHEN" | "BARISTA";
+export const ROLES: Role[] = ["ADMIN", "KITCHEN", "BARISTA"];
+/** Payment management is a role rule: the Boss and the Barista (counter), never Kitchen. */
+export const takesPayments = (role: Role) => role === "ADMIN" || role === "BARISTA";
+export type Lang = "en" | "es";
+export type Station = "KITCHEN" | "BARISTA";
+export type Status =
+  | "NEW"
+  | "ACCEPTED"
+  | "PREPARING"
+  | "READY"
+  | "COMPLETED"
+  | "CANCELLED";
+
+export const STATUSES: Status[] = [
+  "NEW",
+  "ACCEPTED",
+  "PREPARING",
+  "READY",
+  "COMPLETED",
+  "CANCELLED",
+];
+
+export type ModifierKind = "size" | "milk" | "temperature" | "extra" | "choice";
+
+export interface Employee {
+  id: string;
+  auth_user_id: string | null;
+  full_name: string;
+  email: string | null;
+  username: string | null;
+  role: Role;
+  can_reassign: boolean;
+  can_take_payments: boolean;
+  active: boolean;
+  created_at: string;
+  created_by: string | null;
+  last_login_at: string | null;
+  last_seen_at: string | null;
+  last_logout_at: string | null;
+  failed_login_count: number;
+  locked_until: string | null;
+  session_version: number;
+  must_change_password: boolean;
+  password_changed_at: string | null;
+  reset_requested_at: string | null;
+  deactivated_at: string | null;
+  preferred_language: Lang;
+  /** Station staff: may create and edit products for their own station (Boss can switch it off). */
+  can_manage_products: boolean;
+  /** May create and edit promotions (Boss grants it; station staff only for their station). */
+  can_manage_promotions: boolean;
+  /** 1 or 2 for the two Boss accounts created by the initial setup (protected); null for everyone else. */
+  primary_admin_slot?: number | null;
+}
+
+/** Single-row state of the first-time setup (server only; browsers can't read it). */
+export interface InitialSetup {
+  id: number;
+  /** SHA-256 of the one-time setup code. The code itself is never stored. */
+  code_hash: string | null;
+  code_expires_at: string | null;
+  failed_attempts: number;
+  locked_until: string | null;
+  claimed_at: string | null;
+  claim_id: string | null;
+  completed_at: string | null;
+  updated_at: string;
+}
+
+/** Employee fields that are safe to send to the Boss's browser. */
+export type EmployeePublic = Omit<Employee, "session_version" | "auth_user_id">;
+
+export type TokenKind = "INVITE" | "RESET";
+export interface AccountToken {
+  id: string;
+  employee_id: string;
+  kind: TokenKind;
+  token_hash: string;
+  expires_at: string;
+  used_at: string | null;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface StaffAudit {
+  id: string;
+  employee_id: string | null;
+  actor_id: string | null;
+  action: string;
+  details: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface Shift {
+  id: string;
+  employee_id: string;
+  station: Station | null;
+  started_at: string;
+  ended_at: string | null;
+  created_at?: string;
+  /** Set when the Boss corrected the entry; the originals are kept. */
+  original_started_at?: string | null;
+  original_ended_at?: string | null;
+  corrected_at?: string | null;
+  corrected_by?: string | null;
+  correction_reason?: string | null;
+  /** null = the employee clocked out; otherwise the Boss who closed it. */
+  ended_by?: string | null;
+}
+
+export interface DiningTable {
+  id: string;
+  number: number;
+  name: string;
+  code: string; // permanent public id used in the QR URL
+  active: boolean;
+  archived_at: string | null;
+  created_at: string;
+}
+
+export interface Category {
+  id: string;
+  slug: string;
+  name_en: string;
+  name_es: string;
+  subtitle_en: string | null;
+  subtitle_es: string | null;
+  sort: number;
+  active: boolean;
+}
+
+export interface Product {
+  id: string;
+  category_id: string;
+  name_en: string;
+  name_es: string;
+  description_en: string | null;
+  description_es: string | null;
+  price_cents: number;
+  image_url: string | null;
+  station: Station;
+  available: boolean;
+  popular: boolean;
+  sort: number;
+  archived_at: string | null;
+  created_at: string;
+  /** Who created it (null = seeded menu). Station staff may edit only products created by station staff. */
+  created_by?: string | null;
+  updated_by?: string | null;
+}
+
+export interface ModifierGroup {
+  id: string;
+  name_en: string;
+  name_es: string;
+  kind: ModifierKind;
+  min_select: number;
+  max_select: number;
+  sort: number;
+  /**
+   * For optional groups: what the ticket says when nothing is chosen
+   * ("No protein" / "Sin proteína"). Null = say nothing.
+   */
+  none_label_en?: string | null;
+  none_label_es?: string | null;
+}
+
+export interface ModifierOption {
+  id: string;
+  group_id: string;
+  name_en: string;
+  name_es: string;
+  price_delta_cents: number;
+  is_default: boolean;
+  available: boolean;
+  sort: number;
+}
+
+export interface ProductModifierGroup {
+  product_id: string;
+  group_id: string;
+  sort: number;
+  /** Options of the group this product does not offer (each drink its own milks). */
+  excluded_option_ids?: string[];
+}
+
+export type PromoPricing = "PRICE" | "PERCENT" | "AMOUNT" | "NONE";
+
+export interface Promotion {
+  id: string;
+  internal_name: string;
+  title_en: string;
+  title_es: string;
+  description_en: string | null;
+  description_es: string | null;
+  /** Flyer, ideally 1080 × 1920 (9:16). */
+  image_url: string | null;
+  /** Optional alternative flyer for wide screens. */
+  image_wide_url: string | null;
+  pricing: PromoPricing;
+  /** PRICE: bundle price in cents · PERCENT: 1–100 · AMOUNT: cents off · NONE: 0. */
+  pricing_value: number;
+  starts_at: string | null;
+  ends_at: string | null;
+  active: boolean;
+  auto_popup: boolean;
+  priority: number;
+  cta_en: string | null;
+  cta_es: string | null;
+  station: Station | null;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+  archived_at: string | null;
+}
+
+export interface PromotionProduct {
+  id: string;
+  promotion_id: string;
+  product_id: string;
+  sort: number;
+  /** Optional modifier groups not offered on the promotional item. */
+  excluded_group_ids: string[];
+}
+
+/** Snapshot of the promotion an order item was sold under. */
+export interface ItemPromotion {
+  id: string;
+  /** Same for every item of one promotional bundle in an order. */
+  bundle: string;
+  title_en: string;
+  title_es: string;
+  regular_cents: number;
+  discount_cents: number;
+}
+
+export interface Order {
+  id: string;
+  order_number: number;
+  table_id: string;
+  table_name: string;
+  status: Status;
+  customer_name: string | null;
+  notes: string | null;
+  language: "en" | "es";
+  subtotal_cents: number;
+  tax_cents: number;
+  total_cents: number;
+  payment_method: "PAY_AT_COUNTER";
+  /** What the customer said they'd pay with (an indication only). */
+  payment_method_selected: PayMethod | null;
+  payment_status: PaymentStatus;
+  tax_rate_bps: number;
+  tip_percent: number | null;
+  tip_cents: number;
+  /** Canadian cash rounding to $0.05 on the final total (−2…+2 ¢). */
+  rounding_cents: number;
+  /** What was actually received, set by the cashier on confirmation. */
+  paid_method: PayMethod | null;
+  paid_amount_cents: number | null;
+  paid_at: string | null;
+  paid_by: string | null;
+  refunded_at: string | null;
+  refunded_by: string | null;
+  refund_reason: string | null;
+  /** Employee who owns the order for sales attribution (first to accept a ticket). */
+  handled_by: string | null;
+  handled_at: string | null;
+  public_token: string;
+  client_request_id: string;
+  created_at: string;
+  ready_at: string | null;
+  completed_at: string | null;
+  cancelled_at: string | null;
+  cancelled_by: string | null;
+}
+
+export interface StationTicket {
+  id: string;
+  order_id: string;
+  order_number: number;
+  table_name: string;
+  station: Station;
+  status: Status;
+  assigned_employee_id: string | null;
+  accepted_by: string | null;
+  accepted_at: string | null;
+  started_by: string | null;
+  started_at: string | null;
+  ready_at: string | null;
+  completed_by: string | null;
+  completed_at: string | null;
+  created_at: string;
+}
+
+export interface SelectedModifier {
+  group_id: string;
+  group_name_en: string;
+  group_name_es: string;
+  kind: ModifierKind;
+  option_id: string;
+  name_en: string;
+  name_es: string;
+  price_delta_cents: number;
+  /** True for the "nothing chosen" line of an optional group ("No protein"). */
+  none?: boolean;
+}
+
+export interface SelectedExtra {
+  extra_id: string;
+  name_en: string;
+  name_es: string;
+  quantity: number; // orders of this extra per unit of the line
+  quantity_included: number;
+  unit_price_cents: number;
+}
+
+export interface OrderItem {
+  id: string;
+  order_id: string;
+  ticket_id: string;
+  /** null for an extra sold on its own (then extra_id is set). */
+  product_id: string | null;
+  extra_id: string | null;
+  extras: SelectedExtra[];
+  station: Station;
+  name_en: string;
+  name_es: string;
+  quantity: number;
+  unit_price_cents: number; // base + modifiers
+  line_total_cents: number;
+  modifiers: SelectedModifier[];
+  notes: string | null;
+  /** Set when sold under a promotion (price and title kept as they were). */
+  promotion_id?: string | null;
+  promotion?: ItemPromotion | null;
+  status: Status;
+  accepted_by: string | null;
+  accepted_at: string | null;
+  prepared_by: string | null;
+  started_at: string | null;
+  ready_by: string | null;
+  ready_at: string | null;
+  completed_by: string | null;
+  completed_at: string | null;
+  created_at: string;
+}
+
+export interface OrderActivity {
+  id: string;
+  order_id: string;
+  ticket_id: string | null;
+  item_id: string | null;
+  employee_id: string | null;
+  action: string;
+  from_status: Status | null;
+  to_status: Status | null;
+  details: string | null;
+  created_at: string;
+}
+
+export type PayMethod = "CASH" | "CARD";
+export type PaymentStatus = "PENDING" | "PAID" | "REFUNDED" | "CANCELLED";
+
+export interface Extra {
+  id: string;
+  name_en: string;
+  name_es: string;
+  description_en: string | null;
+  description_es: string | null;
+  quantity_included: number;
+  unit_en: string | null;
+  unit_es: string | null;
+  price_cents: number;
+  image_url: string | null;
+  station: Station;
+  available: boolean;
+  sold_standalone: boolean;
+  sort: number;
+  archived_at: string | null;
+  created_at: string;
+}
+
+export interface ExtraLink {
+  id: string;
+  extra_id: string;
+  product_id: string | null;
+  category_id: string | null;
+}
+
+export interface Payment {
+  id: string;
+  order_id: string;
+  kind: "PAYMENT" | "REFUND";
+  method: PayMethod;
+  amount_cents: number;
+  subtotal_cents: number;
+  tax_cents: number;
+  tip_cents: number;
+  rounding_cents: number;
+  recorded_by: string;
+  note: string | null;
+  created_at: string;
+}
+
+export interface AppSetting {
+  key: string;
+  value: unknown;
+  updated_at: string;
+  updated_by: string | null;
+}
+
+export interface TableRow {
+  employees: Employee;
+  employee_shifts: Shift;
+  dining_tables: DiningTable;
+  categories: Category;
+  products: Product;
+  modifier_groups: ModifierGroup;
+  modifier_options: ModifierOption;
+  product_modifier_groups: ProductModifierGroup;
+  orders: Order;
+  station_tickets: StationTicket;
+  order_items: OrderItem;
+  order_activity: OrderActivity;
+  extras: Extra;
+  extra_links: ExtraLink;
+  payments: Payment;
+  app_settings: AppSetting;
+  account_tokens: AccountToken;
+  staff_audit_log: StaffAudit;
+  promotions: Promotion;
+  promotion_products: PromotionProduct;
+  initial_setup: InitialSetup;
+}
+export type TableName = keyof TableRow;
+
+/** A station ticket with its items, as shown on the kitchen/barista boards. */
+export interface TicketView extends StationTicket {
+  items: OrderItem[];
+  order_notes: string | null;
+  customer_name: string | null;
+  payment_method_selected: PayMethod | null;
+  payment_status: PaymentStatus;
+  paid_method: PayMethod | null;
+}
+
+export interface MenuData {
+  categories: (Category & {
+    products: (Product & {
+      groups: (ModifierGroup & { options: ModifierOption[]; excluded_option_ids: string[] })[];
+      /** ids of extras that can be attached to this product */
+      extra_ids: string[];
+    })[];
+  })[];
+  extras: (Extra & { product_ids: string[]; category_ids: string[] })[];
+  /** Promotions running right now (customer menu) or all of them (admin). */
+  promotions: PromotionView[];
+  promo_popup: PromoPopupSettings;
+  tax_rate_bps: number;
+  tax_label: string;
+}
+
+export interface PromotionView extends Promotion {
+  products: { product_id: string; excluded_group_ids: string[] }[];
+  /** Σ regular base prices of the bundle. */
+  regular_cents: number;
+  /** Bundle price before modifier surcharges. */
+  price_cents: number;
+  /** All products exist, are on the menu and in stock, and today is within the dates. */
+  orderable: boolean;
+}
+
+export type PromoPopupMode = "every_visit" | "once_per_session" | "off";
+export interface PromoPopupSettings {
+  mode: PromoPopupMode;
+  /** true: show every popup promotion in turn; false: only the top-priority one. */
+  sequence: boolean;
+}
+
+export interface StaffSession {
+  id: string;
+  full_name: string;
+  email: string | null;
+  username: string | null;
+  role: Role;
+  can_reassign: boolean;
+  can_take_payments: boolean;
+  must_change_password: boolean;
+  preferred_language: Lang;
+  can_manage_products: boolean;
+  can_manage_promotions: boolean;
+}

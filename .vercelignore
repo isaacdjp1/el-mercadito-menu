@@ -1,0 +1,14 @@
+# Never upload secrets, local data or build output to Vercel.
+# Secrets reach the server only through Vercel's own settings / the Supabase integration.
+.env*
+!.env.example
+.data
+.claude
+.next
+node_modules
+public/uploads
+tsconfig.tsbuildinfo
+.DS_Store
+# iCloud duplicate files ("name 2.ext")
+* 2*
+*.pem

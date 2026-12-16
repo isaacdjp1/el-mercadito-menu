@@ -1,0 +1,46 @@
+{
+  "name": "el-mercadito-qr",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "seed:supabase": "tsx --env-file=.env.local scripts/seed-supabase.ts",
+    "demo:reset": "rm -f .data/demo-db.json && echo 'Demo data will be re-seeded on next request (restart the dev server).'",
+    "test:e2e": "tsx tests/e2e/payments-menu-analytics.mjs && node tests/e2e/station-workflow.mjs && node tests/e2e/accounts.mjs && node tests/e2e/final-features.mjs && node tests/e2e/menu-promotions.mjs",
+    "test:unit": "tsx tests/unit/notify-mp3.mjs && tsx tests/unit/promotions.mjs && tsx tests/unit/setup-code.mjs",
+    "test:db": "node tests/db/migrations.mjs supabase/migrations/20261215000000_init.sql supabase/migrations/20261216000000_payments_extras_analytics.sql supabase/migrations/20261217000000_cashier_role.sql supabase/migrations/20261217000100_staff_accounts_attribution.sql supabase/migrations/20261218000000_barista_payments_language_time_sounds.sql supabase/migrations/20261219000000_menu_availability_promotions.sql supabase/migrations/20261220000000_api_grants.sql supabase/migrations/20261221000000_initial_setup.sql",
+    "setup:code": "tsx --env-file-if-exists=.env.local scripts/setup-code.ts",
+    "test:setup": "node tests/e2e/initial-setup.mjs"
+  },
+  "dependencies": {
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.120.1",
+    "jszip": "^3.10.2",
+    "next": "16.5.1",
+    "qrcode": "^1.5.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "recharts": "^3.11.3",
+    "server-only": "^0.0.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^20",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.1",
+    "tailwindcss": "4.3.3",
+    "tsx": "^4.23.16",
+    "typescript": "^5"
+  },
+  "engines": {
+    "node": ">=20.9.0"
+  }
+}

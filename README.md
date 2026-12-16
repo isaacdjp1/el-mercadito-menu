@@ -1,0 +1,504 @@
+# El Mercadito — QR Ordering & Restaurant Management
+
+A standalone dine-in ordering platform for **El Mercadito**, 85 Talbot St E, Leamington, Ontario.
+Customers scan a table QR code, order in English or Spanish and **pay at the counter** (no online
+payment). Orders split automatically into **Kitchen** and **Barista** tickets that staff work in real time
+under their own private accounts, each in their own language (English or Latin American Spanish), with
+new-order sounds and a built-in time clock. The Boss creates every account, manages tables and QR codes, the menu
+and extras, prices, tax, staff and payments, and sees business and per-employee sales analytics built from
+confirmed payments.
+
+It is fully independent of elmercaditoleamington.ca. That site was used only as the source for menu
+names, descriptions and prices.
+
+**Stack:** Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Supabase (PostgreSQL, Auth, Realtime,
+Storage, RLS) · deployable to Vercel.
+
+---
+
+## Quick start (demo mode, no accounts needed)
+
+```bash
+npm install
+npm run dev
+```
+
+Open http://localhost:3000. Without Supabase credentials the app runs in **DEMO mode**:
+
+- A local demo database (`.data/demo-db.json`) seeded with the real menu (36 active items, 5 categories),
+  the Arepas and Tortillas extras, 6 starter tables and demo staff. Demo mode is labelled throughout the UI.
+- Demo staff accounts (password `demo1234`; demo mode only, never created in Supabase). Sign in with the
+  username **or** the email. During `npm run dev` the sign-in page lists them as one-tap shortcuts; a
+  production build (`npm run build && npm start`) never shows them.
+
+| Username | Email | Role | Language | Can reassign |
+|---|---|---|---|---|
+| boss | admin@demo.local | Boss / Admin (also takes payments) | English | ✓ |
+| ana | ana@demo.local | Kitchen | English | |
+| luis | luis@demo.local | Kitchen | Español | ✓ |
+| sofia | sofia@demo.local | Barista (takes counter payments) | Español | |
+| mateo | mateo@demo.local | Barista (takes counter payments) | English | ✓ |
+| carla | carla@demo.local | Barista (takes counter payments; was the demo Cashier) | Español | |
+
+- Realtime runs over Server-Sent Events from the same process.
+- To reset demo data, delete `.data/demo-db.json` (or use `npm run demo:reset`) and restart, or use
+  Admin → Demo data → Reset.
+
+**Clean demo state** (after a reset): the 6 accounts above, 6 tables (Table 1–6), the published menu with
+the breakfast modifiers (Meat / Eggs / Bread), Arepas and Tortillas extras, 13% HST, the default new-order
+chime, and **no** orders, payments, shifts or audit entries. Existing demo data from an older version is
+upgraded in place (version 4): the Cashier becomes a Barista, languages are set, and the new modifier
+groups are added and linked.
+
+Demo mode is for trying the system on one machine. Use Supabase for real service.
+
+## Environment variables
+
+Copy `.env.example` to `.env.local`. Nothing secret is ever sent to the browser: only the two
+`NEXT_PUBLIC_` values are public by design.
+
+**In production nobody types these.** Connect the Supabase project to the Vercel project with the official
+integration (Vercel → Integrations → Supabase): Vercel then provides the URL and keys to the server. The
+app also accepts the integration's names (`SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`,
+`SUPABASE_ANON_KEY`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`). `SESSION_SECRET` is optional (derived
+from the secret key) and `PUBLIC_BASE_URL` defaults to the site's own address.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | Production | Supabase project URL. Leave all three Supabase values empty for demo mode. |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Production | Public anon key (RLS applies). |
+| `SUPABASE_SERVICE_ROLE_KEY` | Production | **Server only.** Never prefix with `NEXT_PUBLIC_`, never commit. |
+| `SESSION_SECRET` | Production (recommended) | 32+ random characters used to sign staff session cookies, e.g. `openssl rand -base64 48`. If unset, a secret is derived from the service-role key. Changing it signs everyone out. |
+| `PUBLIC_BASE_URL` | Production | Public origin used in table QR codes and in invitation / reset links, e.g. `https://order.example.ca`. |
+| `STAFF_LOGIN_DOMAIN` | Optional | Username-only accounts get an internal Supabase Auth address `username@<domain>` that is never shown or emailed. Default `staff.elmercadito.invalid`. Set once, before creating accounts. |
+| `TAX_RATE_BPS` | Optional | Fallback tax in basis points (1300 = 13% HST) until the payments migration stores it in the DB (then edit it in Admin → Settings). |
+| `DEMO_DB_FILE`, `DEMO_STAFF` | Demo / tests only | A separate demo database file; `DEMO_STAFF=none` starts with no accounts so the initial setup runs (its code is written next to the file). |
+| `DEMO_SESSION_SECRET` | Demo only | Optional secret for demo session cookies. |
+| `SHOW_DEMO_LOGINS` | Demo only | `false` hides the demo shortcuts during `npm run dev`; `true` shows them in a demo production build. Ignored with Supabase. |
+
+## Production setup (Supabase + Vercel)
+
+> Status (2026-12-16): Supabase project `el-mercadito-menu` exists with migrations 1–8 applied, public
+> sign-up disabled and the setup code issued. Deployed to https://el-mercadito-menu-six.vercel.app (see LAUNCH.md).
+
+1. **Create a Supabase project** (Canada Central region recommended).
+2. **Apply the migrations in this order** (SQL editor, one file per run, or `supabase db push`):
+
+   | # | File | What it does |
+   |---|---|---|
+   | 1 | `20261215000000_init.sql` | Tables, enums, `place_order`, RLS, Realtime, `product-images` bucket |
+   | 2 | `20261216000000_payments_extras_analytics.sql` | Pay-at-counter fields, `payments` ledger, `confirm_payment` / `refund_payment`, extras, editable tax, menu corrections |
+   | 3 | `20261217000000_cashier_role.sql` | Historical: adds the `CASHIER` enum value that migration 4 uses. Kept separate because Postgres can't use a new enum value in the same transaction that adds it. Migration 5 retires the role. |
+   | 4 | `20261217000100_staff_accounts_attribution.sql` | Usernames, login tracking, lockout, session versions, invitation/reset tokens, staff audit log, `orders.handled_by` (backfilled from the first accepted ticket), tighter RLS on employees, audit and tokens |
+   | 5 | `20261218000000_barista_payments_language_time_sounds.sql` | **No Cashier role**: Cashier accounts become Baristas, payments are a role rule (Boss + Barista, never Kitchen) enforced by check constraints and RLS; `employees.preferred_language` (en/es); time-clock correction columns on `employee_shifts`; breakfast modifiers (Eggs, Meat incl. "Both", Bread) linked to existing products; `notification-sounds` storage bucket (MP3 only, 3 MB) |
+   | 6 | `20261219000000_menu_availability_promotions.sql` | Staff permissions `can_manage_products` (default on) and `can_manage_promotions` (default off); product authorship; "none" ticket labels on optional groups; per-product option exclusions; `promotions` + `promotion_products` (public RLS reads only live offers, no client writes); `order_items.promotion_id` + snapshot; `place_order` v3; Realtime for promotions and option tables; `promotion-flyers` bucket (JPG/PNG/WebP, 6 MB); menu data: Meat → optional **Protein** ("No protein"), milks 3.25% / Oat / Almond / Soy, **Side** (potatoes or yogurt), **Coffee** (regular / decaf) |
+   | 7 | `20261220000000_api_grants.sql` | Explicit API privileges, so the app works even when the project was created with "Grant API access to new tables automatically" off: `service_role` full access; `anon` / `authenticated` **SELECT only** (RLS filters rows; no browser writes); `current_staff_role()` executable for RLS; order/payment functions server-only; same defaults for future tables |
+   | 8 | `20261221000000_initial_setup.sql` | First-time setup: `employees.primary_admin_slot` (1 or 2, unique, must stay an active ADMIN) and the single-row, server-only `initial_setup` table (hash of the one-time setup code, expiry, failed-attempt lock, claim against simultaneous attempts, completion time). Installs that already have a Boss are marked as set up. |
+
+   Postgres can't remove an enum value, so `CASHIER` stays in the `staff_role` type for history, but its
+   `roles` row is deleted (the foreign key blocks it) and a check constraint forbids it.
+
+   Every migration is additive and safe to re-run; existing orders, payments and employees are kept.
+   They are tested on PGlite with `npm run test:db` (see Testing).
+3. **In Supabase → Authentication → Sign In / Providers, turn off "Allow new users to sign up".** Accounts are
+   created only through the app (server-side, with the secret key).
+4. **Connect Supabase to Vercel** with the official integration (no keys copied by hand), and deploy when
+   authorised. Serve over HTTPS only (session cookies are `Secure` in production).
+5. **Open the site.** With no Boss account yet, every visit to `/` or `/login` goes to **`/setup`**
+   ("EL MERCADITO — INITIAL SETUP"). It shows whether the server is really connected (database, schema
+   version, sign-in service, storage: checked live), asks for the one-time **setup code**, then the two
+   Boss accounts, and on Supabase also loads the published menu, extras and the starter tables into the
+   empty database. See [Initial setup](#initial-setup-two-boss-accounts).
+6. **Everything else happens in the app**: the Bosses create Barista and Kitchen accounts in
+   **Admin → Staff & accounts**. Set `PUBLIC_BASE_URL` (or just use the final domain) **before printing QR codes**.
+
+`npm run seed:supabase` still exists for infrastructure use (menu, extras and tables only, never Boss accounts).
+
+## Initial setup (two Boss accounts)
+
+The first time the site is opened, and only while no Boss account exists, `/setup` shows
+**EL MERCADITO — INITIAL SETUP** → **CREATE ADMINISTRATOR ACCOUNT**:
+
+1. **Setup code**: a one-time code (`XXXX-XXXX-XXXX-XXXX`, 80 bits) handed over with the installation.
+   Only its SHA-256 is stored, in a table browsers can't read. It expires after 14 days; 10 wrong codes lock
+   the setup for 15 minutes. Issue a new one with `npm run setup:code` (infrastructure only). In demo mode the
+   server writes it to `.data/demo-db.setup-code.txt`.
+2. **Boss 1** and **Boss 2**: full name, email, username, password + confirmation, language. Emails, usernames
+   and passwords must differ between the two; passwords follow the staff rules (10–72, letter + number).
+3. **Review → Create both**: one request creates both accounts in Supabase Auth (passwords hashed by Supabase,
+   never stored by the app) and in `employees` (role ADMIN, every permission, `primary_admin_slot` 1 and 2).
+   A database claim lets only one request run the setup; the unique slot makes a third primary Boss
+   impossible; any failure rolls back both accounts. Then the setup closes **permanently**: `/setup`
+   redirects to sign-in and the endpoints answer 410.
+
+The two **primary Bosses** can't be deactivated or given another role (app and database check), so the
+restaurant always keeps two full administrators. Their passwords can still be reset by the other Boss.
+There is no public registration anywhere. Setup endpoints accept same-origin JSON only.
+
+## Staff accounts
+
+There is **no public registration**. The sign-in page has no sign-up link, `/register` does not exist, and
+every account API requires an active Boss session.
+
+**Roles**
+
+| Role | Lands on | Can do |
+|---|---|---|
+| Boss / Admin | `/admin` | Everything: menu, prices, tables, staff accounts, payments, refunds, all reports |
+| Kitchen | `/kitchen` | Food tickets only |
+| Barista | `/barista` | Drink tickets **and counter payments** (`/cashier`, "Counter payments"): confirm cash/card, optional card tip. No refunds, no reports, no prices |
+
+There is no separate Cashier role any more. Taking payments is a **role rule**, not a toggle: the Boss and
+every Barista can, Kitchen staff never can (enforced in the server and by a database check constraint).
+Moving someone from Barista to Kitchen removes payment access immediately. Kitchen and barista staff can
+additionally get **Can reassign** (shift lead: take over or pass tickets).
+
+Every account has a **language** (English / Español), set by the Boss and switchable by the employee with
+the EN/ES switch on any staff screen. It's saved on the account, so it follows the person to any device.
+
+**Creating an account** (Admin → Staff & accounts → New account): full name, email and/or username, role,
+permissions, and either
+- a **temporary password** that the person must change at first sign-in (`/account/password`), or
+- a **private invitation link** (`/account/setup?token=…`, valid 72 h, single use) for the person to choose
+  their own password. The link is shown once to the Boss to share in person or by private message; only a
+  SHA-256 hash of it is stored.
+
+**Passwords**: 10–72 characters with at least one letter and one number. Hashed with scrypt (demo) or by
+Supabase Auth (production). Never stored or logged in plain text.
+
+**Forgot password** (`/login/forgot`): there is no email provider, so the request flags the account for the
+Boss (shown at the top of Staff & accounts). The answer is the same whether or not the account exists, and
+requests are throttled. The Boss then sets a temporary password or creates a one-time **reset link**
+(24 h).
+
+**Boss controls per account** (Staff & accounts → an employee): edit, change role, activate/deactivate,
+reset password, **sign out everywhere**, **unlock**, and the full audit history (sign-ins, failed attempts,
+lockouts, role and permission changes, resets, who did what and when), plus online status, last sign-in,
+last activity, shifts and recent order activity. Safeguards: the Boss can't demote or deactivate their own
+account, and the last active Boss can't be removed.
+
+**Sessions & lockout**
+- Sessions are signed, `httpOnly`, `SameSite=Lax` cookies (14 h, one long shift). Each account has a `session_version`;
+  bumping it invalidates every cookie for that person at once. That happens on deactivation, role change,
+  password reset or change, "sign out everywhere", and **sign-out** (so a copied cookie can't be replayed;
+  signing out therefore also ends that person's sessions on other devices).
+- In Supabase mode the cookie must also match a live Supabase Auth session for the same user.
+- 5 wrong passwords lock the account for 15 minutes (the Boss can unlock early). Error messages never reveal
+  whether an account exists.
+- Staff with a temporary password can't use any staff page or API until they choose a new one.
+
+## Routes
+
+| Route | Who | Purpose |
+|---|---|---|
+| `/menu?table=CODE` | Customers | Bilingual menu, modifiers, cart, place order (no account) |
+| `/order/:id?token=…` | Customers | Live order status, per station |
+| `/setup` | Owner, once | **Initial setup**: connection status, one-time setup code, the two primary Boss accounts. Closed for good afterwards (redirects to `/login`) |
+| `/login` | Staff | Sign in with email or username (no registration) |
+| `/login/forgot` | Staff | Ask the Boss for a password reset |
+| `/account/setup?token=…` | Invited staff | Set a password from a one-time invitation or reset link |
+| `/account/password` | Signed-in staff | Change own password (forced after a temporary password) |
+| `/time` | Signed-in staff | **My hours**: clock in / out, live session timer, today / week / month, last 14 days, previous shifts |
+| `/manage` | Kitchen, Barista, Boss | **Menu & availability** for the station: switch products, options (milks, proteins…) and extras on/off; create and edit the station's own products; promotions (view, or manage with permission) |
+| `/kitchen` | Kitchen, Admin | Food tickets |
+| `/barista` | Barista, Admin | Drink tickets |
+| `/admin` | Admin | Overview, live orders, sales, station and staff activity |
+| `/admin/orders` | Admin | Filter by date, status, table, station, employee; detail and history |
+| `/admin/tables` | Admin | Add, rename, deactivate or remove tables; QR PNG, ZIP, print |
+| `/admin/analytics` | Boss | Revenue KPIs, pending orders and payments, cash vs card, by table, product/category/extra, **sales by employee**, daily/weekly/monthly/custom range, CSV |
+| `/admin/analytics/employees/:id` | Boss | One employee's profile: sales over time, tickets accepted and completed, items prepared (by product), payments handled, hours worked and shifts, order history |
+| `/admin/cashier`, `/cashier` | Boss, Baristas | "Counter payments": pending payments; record cash/card actually received; optional card tip; refunds (Boss) |
+| `/admin/time` | Boss | **Hours & attendance**: who is clocked in now, hours by employee (today, week, month, any range), every shift, corrections with a reason, missing entries, shifts needing review |
+| `/admin/products` | Admin | Products, prices, photos, stations, availability (out of stock), categories, modifiers, archive/restore |
+| `/admin/promotions` | Boss | **Promotions & Specials**: flyers, offers, prices, dates, popup settings |
+| `/admin/extras` | Admin | Extras & add-ons: name, quantity included, price, photo, availability, where offered |
+| `/admin/settings` | Admin | New-order sound (upload / preview / replace / remove MP3), tax rate and label |
+| `/admin/staff` | Boss | Create accounts (password or invitation), roles, permissions, online status, last sign-in, resets, unlock, sign out everywhere, activation, audit history |
+| `/print/tables` | Admin | Printable QR sheet (2 per page) |
+
+## How it works
+
+### Order flow
+Customer scans table QR → `/menu?table=CODE` → cart → **POST `/api/orders`**. The server:
+
+1. Resolves the table by its permanent code and rejects unknown, removed or deactivated tables.
+2. Loads the live products, modifier groups and options, and rejects unavailable items, foreign or
+   unavailable options, and missing or excess required choices.
+3. **Computes every price server-side in integer cents** (base + modifier deltas) × qty, adds 13% HST
+   (configurable). Prices sent by the client are ignored.
+4. Calls `place_order()`, one Postgres transaction that inserts the master order, one
+   **station ticket per station** and the items, and logs `ORDER_PLACED`.
+5. **Duplicate protection**: the client sends a `clientRequestId` (UUID) per cart. It is a unique
+   column, so retries and double taps return the existing order.
+
+### Payments (pay at counter)
+- Checkout shows **Subtotal, HST and Total** and "Please pay at the counter." / "Por favor, realiza tu pago
+  en caja." The customer does not choose a method, enter card data or add a tip; the order API rejects any
+  such fields (400).
+- Every order starts `PENDING`. Statuses: `PENDING`, `PAID`, `REFUNDED`, `CANCELLED`. Kitchen, barista and
+  counter screens show **Unpaid / Paid · Cash / Paid · Card** ("Sin pagar / Pagado · Efectivo / Pagado ·
+  Tarjeta").
+- The Barista (or the Boss) records the method actually used in **Counter payments**:
+  - **Cash**: the final amount (after HST) is rounded once to the nearest 5¢ (`…1, …2 → …0`; `…3, …4 → …5`).
+    No tip on cash.
+  - **Card**: exact cents. An optional tip can be typed into a private field on the counter screen. Tips
+    are never added automatically and never taxed.
+  - HST applies the same way to both methods.
+- Subtotal, tax, tip, rounding and total are stored separately; the database enforces
+  `total = subtotal + tax + tip + rounding`. Each confirmation or refund writes one row to the append-only
+  `payments` ledger with who and when. A paid order can't be confirmed twice and must be refunded (Boss
+  only) before it can be cancelled.
+- Tax is set in **Settings** (13% HST by default). Each order keeps the rate it was placed with.
+
+### Analytics
+All money figures come from the `payments` ledger: only confirmed payments count, and refunds are
+subtracted on the day they happen. Pending (outstanding), cash, card, tips, tax and rounding are reported
+separately. The page checks itself: chart buckets, tables, methods, and product plus extra revenue must
+add up to the same totals, and any mismatch is listed under "Reconciliation". Dates are bucketed in
+Toronto time; weeks start on Monday. The Boss dashboard also shows orders in progress, completed orders
+and outstanding (unpaid) payments.
+
+### Sales attribution by employee
+Three different things are tracked and reported **separately**, so no revenue is counted twice:
+
+| | Who | Source | Counts as revenue? |
+|---|---|---|---|
+| **Order owner** | The first employee to accept *any* of the order's station tickets. Another station accepting its own ticket later does **not** change the owner. The Boss can reassign the owner on the order page (logged). | `orders.handled_by` | **Yes**: each payment belongs to one order, each order to at most one owner |
+| **Preparation** | Who marked each item ready / completed each ticket | `order_items.ready_by`, `station_tickets.completed_by` | No (activity) |
+| **Payment confirmation** | Who recorded the payment at the counter (a Barista or the Boss) | `payments.recorded_by` | No (activity) |
+
+Per employee: orders owned, completed orders, net sales, collected, average order value, tickets accepted,
+tickets completed, items prepared (and which products), payments handled and their amount, refunds, and
+hours worked, with a series by day, week or month over any date range (presets: today, 7 / 30 days, this
+month, this year, custom), a comparison chart and a profile page. Only the Boss sees these reports;
+employees see only their own hours (`/time`). Orders nobody
+accepted appear as **Unattributed**, and *Σ employees + unattributed = total sales* is checked on every
+report.
+
+### Extras & add-ons
+Extras (initially **Arepas**: 1 order = 2, $10.00; **Tortillas**: 1 order = 3, $3.00) are data, not code.
+Each one can be offered on specific products and/or whole categories, sold on its own, or both. Attached
+extras are snapshotted on the order item; standalone extras become their own order lines and go to the
+extra's station.
+
+### Station workflow (Kitchen and Barista)
+Ticket: **NEW → ACCEPTED → PREPARING → READY → COMPLETED** (or CANCELLED by an admin).
+
+- **Accept**: a conditional update (`WHERE status='NEW' AND assigned_employee_id IS NULL`), so exactly one
+  employee wins a race. That employee becomes the ticket's assignee.
+- **Start preparing**, **Mark item ready**, **Item done / handed over**, **Mark all ready**, **Complete
+  ticket**: only the assignee (or an admin) can act. Other staff get "assigned to X".
+- **Reassign / take over** needs the `can_reassign` permission (shift leads) or the Admin role, and is
+  logged.
+- Items are tracked individually: `accepted_by/at`, `prepared_by` + `started_at`, `ready_by/at`,
+  `completed_by/at`. Tickets record `accepted_by`, `started_by`, `completed_by` and their timestamps.
+- Ticket status is derived from its items. The **master order** status is derived from its tickets: it
+  becomes READY only when every station is ready, and COMPLETED only when every station item is completed.
+- Every transition writes `order_activity` (employee, from → to, timestamp). Admin → Orders → an order
+  shows this full preparation history.
+- Boards update live and show elapsed time (amber after 8 min, red after 15). Kitchen tickets list each
+  choice on its own labelled line (**Meat: Bacon · Eggs: Over Easy · Bread: White Bread**) in the
+  employee's language; customer notes are shown as the customer wrote them.
+- New orders play a sound and show a notification (see *Notifications*). **Clock In / Clock Out** sits in
+  every staff header (see *Time clock*).
+- Tickets show **Unpaid** until a Barista or the Boss confirms, then **Paid · Cash** or **Paid · Card**.
+  Baristas reach the counter from their board ("$ Counter").
+- Kitchen and barista staff never see financial reports or price editors.
+
+### Language per employee
+Each employee has `preferred_language` (`en` / `es`). Staff screens load in that language; the EN/ES switch
+saves a change to the account (`POST /api/account/preferences`). Translation happens **at display time**:
+every order item keeps a snapshot with the canonical product / option ids and both the English and Spanish
+names (product, modifier group, option, extra), so the same order shows in English to one cook and in
+Spanish to another, and old orders follow later language changes. If a name is missing in one language the
+other is shown, then a neutral "—", so a choice is never hidden. Customer free-text notes are not
+translated. Accounting never depends on language.
+
+### Breakfast and drink options
+Stored in the database as ordinary modifier groups (Admin → Menu & products → Modifier groups), so the Boss
+can rename options, set prices, mark options unavailable, change whether a group is required, and link
+groups to other products. Each product can also leave out some of a group's options ("Options offered" in
+the product form, e.g. no soy on the Matcha). Prices start at $0.00 except the published +$0.50 oat milk.
+
+| Group | Options (EN / ES) | Products |
+|---|---|---|
+| **Protein** (optional) | Bacon / Tocino · Sausage / Salchicha · Both (bacon & sausage) / Ambos. Nothing chosen → the ticket says **No protein / Sin proteína** (one line, never contradictory) | The Canuck |
+| **Side** (required, potatoes pre-selected) | Potatoes (home fries) / Papas caseras · Yogurt instead of potatoes / Yogur en lugar de papas (a substitution, not an add-on) | The Canuck, French Omelette |
+| **Coffee** (required, regular pre-selected) | Regular (caffeinated) / Café regular · Decaf (decaffeinated) / Descafeinado | Espresso, Canadiano, Cappuccino, Latte, Flat White, Macchiato, Cortado, Mocha, Frappe |
+| **Milk** (drinks with milk only) | 3.25% Milk (default) · Oat Milk (+$0.50) · Almond Milk · Soy Milk | milk drinks (not Espresso / Canadiano) |
+| **Eggs** (required) | Over Easy / Volteados (yema líquida) · Medium / Término medio (yema semilíquida) · Well Done / Bien cocidos · Scrambled / Revueltos · Poached / Escalfados | The Canuck, Smashed Avocado |
+| **Bread** (required) | Multigrain Bread / Pan multigrano · White Bread / Pan blanco | The Canuck, Smashed Avocado, French Omelette, Shakshouka, BLT, Deli, Veggie and Monte Cristo sandwiches |
+
+Not linked: Colombian (perico eggs), Huevos Rancheros and Shakshouka (their egg style is part of the
+recipe; Shakshouka still gets the bread choice), French Toast, Pancakes, and sandwiches on a bun or
+ciabatta. The Boss can link the groups to any of these. The server validates every choice (required,
+maximum, belongs to the product, available) and computes the price; the customer menu won't enable
+**Add** until required choices are made.
+
+### Station menu management (`/manage`)
+Kitchen and Barista staff open **🗂 Menu** from their board. They can switch their station's products,
+options and extras on or off (the QR menu updates at once through Realtime, and the server refuses orders
+with anything switched off). With **Can add products** (on by default, set per person by the Boss) they can
+create products for their own station: names and descriptions EN/ES, price, category, photo, availability
+and option groups. Tax stays the global setting. They can edit or remove products made by station staff;
+the Boss's menu items are locked for them except for availability. Removing an ordered product archives it,
+so order history is kept. Every change is in the audit log.
+
+### Promotions & Specials
+- **Who**: the Boss has full control. A Barista with **Can manage promotions** (off by default, granted per
+  person) creates offers with flyers for barista products. Kitchen staff only view.
+- **Offer**: internal name, title and description EN/ES, flyer (1080 × 1920, 9:16, JPG/PNG/WebP up to
+  6 MB, validated from the file bytes; never cropped or stretched) plus an optional wide flyer for
+  desktops, one or more products, pricing (special price, % off, $ off, or featured with no discount),
+  start/end (Toronto time), published, popup, priority, button text, and which optional option groups
+  are left out.
+- **Customer menu**: a ★ Offers tab and a "Special Offers / Ofertas especiales" section; promoted products
+  carry an "Offer" badge. The popup shows the flyer over a blurred backdrop with a close button and
+  **ORDER NOW / PEDIR AHORA**. The Boss chooses: every time the menu opens, once per visit, or not
+  automatically, and either the top-priority offer or all popup offers in turn. Changing category never
+  re-opens it.
+- **ORDER NOW** asks for any required choices, then adds the bundle to the cart at the offer price
+  (option surcharges are added on top) and opens the cart. If a product is off, the offer is marked
+  unavailable and can't be added.
+- **Server**: the offer must be published and within its dates, and every product and option available.
+  The server computes the bundle price and splits it across the items in whole cents. Each order item
+  stores the promotion id and a snapshot (title, regular price, discount), so later edits or deletion
+  never change past orders. An offer that was sold is archived on delete, not erased.
+
+### Time clock (attendance, not payroll)
+- **Employees** clock in and out from any staff header or from **My hours** (`/time`): live session timer,
+  today / this week / this month, the last 14 days and previous shifts. Times come from the server.
+- **Rules**: one open shift per employee (also a unique index, so two devices pressing at once still make
+  one shift); no clock-out without an open shift; employees can only clock themselves and can never edit
+  hours. **Signing out does not clock out**, because tablets are shared mid-shift.
+- **Totals** are split by America/Toronto day (a shift past midnight counts on both days; weeks start
+  Monday; DST-aware). Daily, weekly and monthly totals are sums of the same per-day figures, so nothing is
+  counted twice.
+- **Interrupted sessions**: a shift left open for more than 16 hours (forgotten clock-out, dead tablet)
+  is flagged **Needs review**, shown to the Boss and the employee, and **not counted** until the Boss
+  closes or corrects it.
+- **Boss** (`/admin/time`): who is clocked in now and since when, hours per employee for today / week /
+  month / any range, every clock-in and clock-out, **Correct** (new times + required reason) and **Add
+  missing entry**. Corrections keep the original times on the row, record who corrected and why, and write
+  `SHIFT_CORRECTED` (before / after / reason) to the audit log. Overlapping, future, reversed or
+  over-24-hour entries are rejected. No wages are calculated.
+
+### Notifications (new-order sounds)
+- When a new ticket reaches a station, that screen plays the new-order sound and shows a prominent
+  notification ("New order #123" / "Pedido nuevo #123"). Changes to an existing ticket (items changed,
+  handed to you, order cancelled) show a quieter notification with a soft tone, never the new-order sound.
+  Normal progress (accepted, ready) is silent, and your own actions are never announced back to you.
+- **No repeats**: each device remembers which tickets it already announced (per station and employee, kept
+  24 h), so reloads, reconnects, polling and repeated realtime events never ring twice for the same order.
+  Several orders arriving together play one sound. A ticket already waiting when you open the screen for
+  the first time on a device doesn't ring.
+- Works the same with Supabase Realtime (production), the demo SSE stream and the 20-second polling
+  fallback: the board reloads and the alert logic compares what it sees.
+- **Per device**: volume, mute and **Test sound** under the 🔔 button. These never change the Boss's
+  setting.
+- **Autoplay**: browsers block sound until the person interacts with the page. Until then the board shows
+  a pulsing **"Turn on order sounds"** button; any tap on the screen also unlocks it.
+- **What it can't do**: sounds play only while a staff screen is open in a browser (also in a background tab
+  or behind other windows; the tab title shows "(1) ●"). Nothing plays when the browser or app is fully
+  closed or the device is asleep: there are no push notifications. Keep station tablets awake and the board
+  open.
+
+### Custom notification sound
+Admin → Settings → **New-order sound**: upload an **MP3, at most 3 MB and 5 seconds**, preview it, replace
+it or remove it (back to the built-in chime). The browser checks first for a quick answer; the server then
+checks everything again: `.mp3` name and audio MIME type, size, and the real duration by walking the MPEG
+audio frames (a WAV, image or script renamed to `.mp3` is rejected). Only validated bytes are written,
+under a random server-chosen name, to the `notification-sounds` Storage bucket (public read, MP3 only,
+3 MB limit, writes only through the server) or `public/uploads/sounds` in demo mode. The replaced file is
+deleted. Uploads, replacements and removals are audited. Open station screens pick up the new sound without
+a reload.
+
+### Tables
+Tables are unlimited and numbered automatically (`Table N`, where N is never reused). Each has a
+permanent random `code` used in its QR URL. Renaming does not change the QR. Deactivating makes the
+QR show a "not taking orders" notice. **Removing archives** the table: it leaves the list, but its
+row and all its orders stay in history.
+
+### Security
+- All writes go through Next.js route handlers that check the session and role, then use the Supabase
+  **service-role key on the server only**.
+- **RLS is enabled on every table.** Anonymous users can read only the public menu. Staff can read
+  orders, and only their own station's tickets and items (admins see all). This is also what filters
+  Supabase Realtime events. No policy grants insert, update or delete to `anon` or `authenticated`.
+- `place_order`, `confirm_payment` and `refund_payment` are executable only by `service_role`.
+  Payments are readable only by the Boss and Baristas.
+- Employees: the Boss reads every row; other staff read only their own. `account_tokens` has no policies at
+  all (server only). `staff_audit_log` is readable only by the Boss. Nobody but the server can create
+  accounts, change roles or write the audit log, so staff can't create accounts or elevate themselves.
+- Account creation, role changes, resets, lockouts, sign-ins and sign-outs are written to
+  `staff_audit_log`; order ownership changes to `order_activity`.
+- Time records: staff read only their own shifts through the API, nobody but the server writes them,
+  only the Boss corrects them (with a reason, audited), and the database rejects a second open shift and
+  reversed times.
+- Notification sounds: Boss-only upload, server-side MP3 validation, random file names, size/type limits
+  on the bucket too.
+- Customer order pages need the order's secret token.
+- Products, tables, staff and modifier options are archived or deactivated rather than deleted where
+  history depends on them. Order items keep a **snapshot** of name, price and chosen options, so menu
+  edits never rewrite past orders.
+
+## Menu data
+
+**Out of stock**: toggle a product's availability in Admin. It stays on the customer menu, greyed out with
+an "OUT OF STOCK" / "AGOTADO" label, can't be added to the cart, and comes back the moment it's switched
+on again (customer menus update live). Out-of-stock items are never deleted. **Deleting** a product that
+has been ordered archives it (restorable from the Archived tab); a never-ordered product is removed.
+
+Corrections applied on 2026-12-16: "Smashed Avo" → **Smashed Avocado**, "Shakshuka" → **Shakshouka**, and
+**Burrito Bowl** archived (kept for order history, restorable). Prices were not changed.
+
+Seeded from the published menu on 2026-12-15 (`src/lib/seed/menu.ts`): Brunch (8), Lunch (10),
+Coffee (10), No Coffee (5), Smoothies (5), with English and Spanish text and published prices.
+Modifiers come only from the menu's own text: hot/iced at the same price, oat milk +$0.50, and the
+listed flavours, teas, pinto or black beans, mayo or mustard, plus the owner-requested breakfast choices
+(Meat, Eggs, Bread; see above). **No drink sizes are published**, so none are seeded.
+
+**For the owner to review:** some published descriptions still say "sourdough toast" or "your choice of
+bacon or sausage" (The Canuck, Smashed Avocado, French Omelette, BLT, Deli, Veggie). The bread choice is now
+Multigrain or White, so update the descriptions in Admin → Menu & products. The "Both" meat option starts
+at $0.00; set a surcharge there if one applies. Add a "size"-type modifier group in Admin if needed, and barista tickets
+will show it on the Size row.
+
+**Photos:** the reference site currently has no usable dish photographs. Its photo `<img>` paths
+return 404 and its CSS dish images are plain gradient placeholders. Products therefore start without
+photos. Upload real ones in Admin → Menu & products (stored in the Supabase `product-images` bucket,
+or `public/uploads` in demo mode). The menu shows them full-width.
+
+## Testing
+
+| Command | What it checks |
+|---|---|
+| `npm run typecheck` / `npm run lint` | Static checks |
+| `npm run build` | Production build |
+| `npm run test:unit` | New-order vs update detection and duplicate suppression; MP3 validation (duration, size, disguised files); promotion pricing, cent allocation, live window; flyer validation (PNG/JPEG/WebP sizes, SVG/GIF/text rejected, 9:16); setup-code format, bias-free alphabet and hashing |
+| `npm run test:e2e` | With `npm run dev` running in **demo mode** (it resets the demo data). Includes `tests/e2e/final-features.mjs`: no Cashier role, Barista payments and Kitchen refusal, per-employee language, all 30 Canuck combinations, bread on every bread product, required choices and server prices, owner vs preparer vs payment processor, clock in/out, duplicates, totals, corrections with audit, needs-review shifts, MP3 upload limits, realtime alerts. `tests/e2e/menu-promotions.mjs`: protein / no protein, yogurt substitution, regular/decaf, four milks, per-product exclusions, station availability (option and product off → menu and server), staff-made products and their limits, promotion permissions, flyer upload checks, offer pricing and snapshot, expired/scheduled/unpublished/unavailable offers refused, popup settings. Also: menu CRUD and stock, extras, counter checkout (no customer method/tip), cash rounding and card tips at the cashier, payments and refunds, analytics reconciliation, station workflow, **accounts** (creation with password or invitation, username/email sign-in, weak passwords, lockout and unlock, forced password change, session revocation, deactivation, role change, logout, reset links, forgot password, audit log, no registration, no self-elevation) and **attribution** (owner = first acceptor, no double counting, preparation vs cashier activity, Boss override, role access) |
+| `npm run test:setup` | After `npm run build`. Starts its own production server on an **empty** demo database (port 3100) and checks the whole first run: redirects to `/setup`, setup code (wrong code, lock, expiry of the lock, cross-site and non-JSON refused, code stored only as a hash), validation of both Bosses, 5 simultaneous submissions (exactly one wins), setup closed for good, both Bosses sign in (email / username) with full access, primary Boss protection, Barista and Kitchen creation (password / invitation), forced password change, backend permissions, resets, session revocation, deactivation, clock in/out, a QR order through kitchen and counter, and a restart keeping everything. |
+| `npm run test:db` | Applies all eight migrations to an in-memory Postgres (PGlite) over legacy data and checks constraints, the `handled_by` backfill, the Cashier → Barista conversion (payment history kept), languages, time-clock constraints, the breakfast modifiers and links, the sound bucket, migration 6 (Protein/Side/Coffee/milks, promotion constraints, `place_order` v3 snapshot, promotions RLS, flyer bucket, Realtime, history untouched), migration 7 (read-only browser roles, server full access, RLS on every table, a fresh project with no default grants), migration 8 (setup closed on installs with a Boss, open on an empty one, `initial_setup` private and single-row, hash-only, primary slots 1–2 unique, ADMIN-only, can't be deactivated or demoted), idempotency, RLS for every new table, and a fresh database. One-time setup: `npm i --no-save @electric-sql/pglite`. Never touches a real database. |
+
+## Scripts
+
+| Command | |
+|---|---|
+| `npm run dev` | Development server |
+| `npm run build` / `npm start` | Production build and serve |
+| `npm run seed:supabase` | Infrastructure only: seed menu, extras and tables into an empty Supabase database (never Boss accounts) |
+| `npm run setup:code` | Infrastructure only: issue a new one-time code for `/setup` while no Boss exists |
+| `npm run demo:reset` | Delete demo data (re-seeded on the next start) |
+
+## Project layout
+
+```
+supabase/migrations/   SQL schema, RLS, place_order(), realtime, storage
+scripts/               Supabase seeding
+src/lib/server/        Server-only: auth, data access (Supabase | demo), order workflow, admin services
+src/lib/seed/menu.ts   The published menu (EN/ES, CAD cents)
+src/app/api/           Route handlers (public order API, station actions, admin)
+src/app/menu, order    Customer experience
+src/components/        Station board (kitchen/barista), shared UI
+src/app/admin          Admin dashboard
+```

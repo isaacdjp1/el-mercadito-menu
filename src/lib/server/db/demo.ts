@@ -1,0 +1,650 @@
+import "server-only";
+import { randomUUID, randomBytes, scryptSync } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { EventEmitter } from "node:events";
+import type { Order, OrderItem, StationTicket, TableName, TableRow } from "@/lib/types";
+import type { Cond, Db, PlaceOrderInput, SelectOpts } from "./types";
+import { buildSeedExtras, buildSeedRows, DEFAULT_SETTINGS, DEMO_STAFF } from "./seed-rows";
+import { seedGroups } from "@/lib/seed/menu";
+import { takesPayments } from "@/lib/types";
+
+/**
+ * DEMO DATABASE — clearly not production. Lives in this Node process and is
+ * persisted to .data/demo-db.json so a dev-server restart keeps orders.
+ * Use Supabase (see README) for anything real or multi-instance.
+ */
+
+const CURRENT_VERSION = 6;
+
+interface DemoState {
+  version: number;
+  orderSeq: number;
+  tables: { [K in TableName]: TableRow[K][] };
+  credentials: { employee_id: string; salt: string; hash: string }[];
+}
+
+/** DEMO_DB_FILE lets a test run use its own file (e.g. the initial-setup test). */
+const FILE = path.resolve(process.cwd(), process.env.DEMO_DB_FILE || path.join(".data", "demo-db.json"));
+/** Where the demo server writes a newly generated setup code (next to the demo file; git-ignored). */
+export const DEMO_SETUP_CODE_FILE = FILE.replace(/\.json$/, "") + ".setup-code.txt";
+/** DEMO_STAFF=none starts an empty restaurant with no accounts, so the initial setup runs. */
+const SEED_DEMO_STAFF = process.env.DEMO_STAFF !== "none";
+
+function setupRow(done: boolean) {
+  const now = new Date().toISOString();
+  return { id: 1, code_hash: null, code_expires_at: null, failed_attempts: 0, locked_until: null, claimed_at: null, claim_id: null, completed_at: done ? now : null, updated_at: now };
+}
+
+type G = typeof globalThis & {
+  __emDemo?: DemoState;
+  __emBus?: EventEmitter;
+  __emSaveTimer?: NodeJS.Timeout | null;
+};
+const g = globalThis as G;
+
+export function demoBus(): EventEmitter {
+  if (!g.__emBus) {
+    g.__emBus = new EventEmitter();
+    g.__emBus.setMaxListeners(500);
+  }
+  return g.__emBus;
+}
+
+/** Defaults for the account fields added in the staff-accounts migration. */
+export const EMPLOYEE_ACCOUNT_DEFAULTS = {
+  username: null,
+  created_by: null,
+  last_login_at: null,
+  last_seen_at: null,
+  last_logout_at: null,
+  failed_login_count: 0,
+  locked_until: null,
+  session_version: 1,
+  must_change_password: false,
+  password_changed_at: null,
+  reset_requested_at: null,
+  deactivated_at: null,
+  preferred_language: "en",
+  can_manage_products: true,
+  can_manage_promotions: false,
+  primary_admin_slot: null,
+} as const;
+
+export function hashPassword(password: string, salt = randomBytes(16).toString("hex")) {
+  return { salt, hash: scryptSync(password, salt, 32).toString("hex") };
+}
+
+function freshState(): DemoState {
+  const rows = buildSeedRows();
+  const now = new Date().toISOString();
+  const state: DemoState = {
+    version: CURRENT_VERSION,
+    orderSeq: 100,
+    tables: {
+      extras: rows.extras,
+      extra_links: rows.extra_links,
+      payments: [],
+      app_settings: Object.entries(DEFAULT_SETTINGS).map(([key, value]) => ({ key, value, updated_at: now, updated_by: null })),
+      employees: [],
+      employee_shifts: [],
+      dining_tables: rows.dining_tables,
+      categories: rows.categories,
+      products: rows.products,
+      modifier_groups: rows.modifier_groups,
+      modifier_options: rows.modifier_options,
+      product_modifier_groups: rows.product_modifier_groups,
+      orders: [],
+      station_tickets: [],
+      order_items: [],
+      order_activity: [],
+      account_tokens: [],
+      staff_audit_log: [],
+      promotions: [],
+      promotion_products: [],
+      initial_setup: [setupRow(SEED_DEMO_STAFF)],
+    },
+    credentials: [],
+  };
+  for (const s of SEED_DEMO_STAFF ? DEMO_STAFF : []) {
+    const id = randomUUID();
+    state.tables.employees.push({
+      ...EMPLOYEE_ACCOUNT_DEFAULTS,
+      id,
+      auth_user_id: null,
+      full_name: s.full_name,
+      email: s.email,
+      username: s.username,
+      role: s.role,
+      can_reassign: s.can_reassign,
+      can_take_payments: takesPayments(s.role),
+      preferred_language: s.preferred_language ?? "en",
+      can_manage_promotions: !!s.can_manage_promotions,
+      active: true,
+      created_at: new Date().toISOString(),
+    });
+    state.credentials.push({ employee_id: id, ...hashPassword(s.password) });
+  }
+  return state;
+}
+
+export function demoState(): DemoState {
+  if (g.__emDemo) return g.__emDemo;
+  try {
+    const raw = fs.readFileSync(FILE, "utf8");
+    g.__emDemo = JSON.parse(raw) as DemoState;
+    if (upgrade(g.__emDemo)) persist();
+  } catch {
+    g.__emDemo = freshState();
+    persist();
+  }
+  return g.__emDemo!;
+}
+
+function flushNow() {
+  if (!g.__emSaveTimer || !g.__emDemo) return;
+  clearTimeout(g.__emSaveTimer);
+  g.__emSaveTimer = null;
+  try {
+    fs.mkdirSync(path.dirname(FILE), { recursive: true });
+    fs.writeFileSync(FILE, JSON.stringify(g.__emDemo));
+  } catch (e) {
+    console.error("[demo-db] could not persist", e);
+  }
+}
+
+type GF = typeof globalThis & { __emFlushHooked?: boolean };
+function hookExit() {
+  const gf = globalThis as GF;
+  if (gf.__emFlushHooked) return;
+  gf.__emFlushHooked = true;
+  // A pending save must not be lost when the server stops (Ctrl-C, restart).
+  process.once("exit", flushNow);
+}
+
+function persist() {
+  hookExit();
+  if (g.__emSaveTimer) return;
+  g.__emSaveTimer = setTimeout(() => {
+    g.__emSaveTimer = null;
+    try {
+      fs.mkdirSync(path.dirname(FILE), { recursive: true });
+      fs.writeFileSync(FILE, JSON.stringify(g.__emDemo));
+    } catch (e) {
+      console.error("[demo-db] could not persist", e);
+    }
+  }, 150);
+}
+
+/**
+ * Brings an older demo file up to date — the demo-mode twin of
+ * supabase/migrations/20261216000000_payments_extras_analytics.sql.
+ * Existing orders, items and employees are kept; new fields get defaults.
+ */
+function upgrade(state: DemoState): boolean {
+  if (state.version >= CURRENT_VERSION) return false;
+  const t = state.tables as unknown as Record<string, Record<string, unknown>[]>;
+  const now = new Date().toISOString();
+  if (state.version < 2) {
+    t.app_settings ??= Object.entries(DEFAULT_SETTINGS).map(([key, value]) => ({ key, value, updated_at: now, updated_by: null }));
+    t.payments ??= [];
+    for (const e of t.employees) e.can_take_payments ??= e.role === "ADMIN";
+    for (const o of t.orders) {
+      o.payment_method_selected ??= null;
+      o.payment_status ??= o.status === "CANCELLED" ? "CANCELLED" : "PENDING";
+      o.tax_rate_bps ??= 1300;
+      o.tip_percent ??= null;
+      o.tip_cents ??= 0;
+      o.rounding_cents ??= 0;
+      for (const k of ["paid_method", "paid_amount_cents", "paid_at", "paid_by", "refunded_at", "refunded_by", "refund_reason"]) o[k] ??= null;
+    }
+    for (const i of t.order_items) {
+      i.extra_id ??= null;
+      i.extras ??= [];
+    }
+    // Menu corrections
+    for (const p of t.products) {
+      if (p.name_en === "Smashed Avo") Object.assign(p, { name_en: "Smashed Avocado", name_es: "Smashed Avocado" });
+      if (p.name_en === "Shakshuka") Object.assign(p, { name_en: "Shakshouka", name_es: "Shakshouka" });
+      if (p.name_en === "Burrito Bowl" && !p.archived_at) Object.assign(p, { archived_at: now, available: false });
+    }
+    if (!t.extras?.length) {
+      const seeded = buildSeedExtras(state.tables.categories, state.tables.products);
+      t.extras = seeded.extras as unknown as Record<string, unknown>[];
+      t.extra_links = seeded.extra_links as unknown as Record<string, unknown>[];
+    }
+  }
+  if (state.version < 3) {
+    // Twin of 20261217000100_staff_accounts_attribution.sql
+    t.account_tokens ??= [];
+    t.staff_audit_log ??= [];
+    for (const e of t.employees) {
+      for (const [k, v] of Object.entries(EMPLOYEE_ACCOUNT_DEFAULTS)) e[k] ??= v;
+      const seed = DEMO_STAFF.find((d) => d.email === e.email);
+      if (seed && !t.employees.some((x) => x.username === seed.username)) e.username = seed.username;
+    }
+    for (const seed of DEMO_STAFF.filter((d) => !t.employees.some((e) => e.email === d.email))) {
+      const id = randomUUID();
+      t.employees.push({
+        ...EMPLOYEE_ACCOUNT_DEFAULTS,
+        id,
+        auth_user_id: null,
+        full_name: seed.full_name,
+        email: seed.email,
+        username: seed.username,
+        role: seed.role,
+        can_reassign: seed.can_reassign,
+        can_take_payments: takesPayments(seed.role),
+        active: true,
+        created_at: now,
+      });
+      state.credentials.push({ employee_id: id, ...hashPassword(seed.password) });
+    }
+    for (const o of t.orders) {
+      if (o.handled_by !== undefined) continue;
+      const first = state.tables.station_tickets
+        .filter((x) => x.order_id === o.id && x.accepted_by)
+        .sort((a, b) => (a.accepted_at! < b.accepted_at! ? -1 : 1))[0];
+      o.handled_by = first?.accepted_by ?? null;
+      o.handled_at = first?.accepted_at ?? null;
+    }
+  }
+  if (state.version < 4) {
+    // Twin of 20261218000000_barista_payments_language_time_sounds.sql
+    for (const e of t.employees) {
+      if (e.role === "CASHIER") {
+        e.role = "BARISTA";
+        if (e.full_name === "Demo Cashier (Carla)") e.full_name = "Demo Barista (Carla)";
+      }
+      e.can_take_payments = e.role === "ADMIN" || e.role === "BARISTA";
+      e.preferred_language ??= DEMO_STAFF.find((d) => d.email === e.email)?.preferred_language ?? "en";
+    }
+    upgradeModifiersV4(state);
+  }
+  if (state.version < 5) {
+    // Twin of 20261219000000_menu_availability_promotions.sql
+    for (const e of t.employees) {
+      e.can_manage_products ??= true;
+      e.can_manage_promotions ??= false;
+    }
+    t.promotions ??= [];
+    t.promotion_products ??= [];
+    for (const l of t.product_modifier_groups) l.excluded_option_ids ??= [];
+    for (const p of t.products) {
+      p.created_by ??= null;
+      p.updated_by ??= null;
+    }
+    if (!t.app_settings.some((x) => x.key === "promo_popup"))
+      t.app_settings.push({ key: "promo_popup", value: DEFAULT_SETTINGS.promo_popup, updated_at: new Date().toISOString(), updated_by: null });
+    upgradeModifiersV5(state);
+  }
+  if (state.version < 6) {
+    // Twin of 20261221000000_initial_setup.sql: a demo that already has a Boss is set up.
+    for (const e of t.employees) e.primary_admin_slot ??= null;
+    t.initial_setup ??= [setupRow(t.employees.some((e) => e.role === "ADMIN"))];
+  }
+  state.version = CURRENT_VERSION;
+  return true;
+}
+
+/** Demo twin of the modifier section of migration 20261218000000. */
+function upgradeModifiersV4(state: DemoState) {
+  const T = state.tables;
+  const seeded = buildSeedRows();
+  const groupFor = (key: string, name_en: string) => {
+    const sg = seedGroups.find((g) => g.key === key)!;
+    let g = T.modifier_groups.find((x) => x.name_en === name_en);
+    if (!g) {
+      const tmpl = seeded.modifier_groups.find((x) => x.name_en === name_en)!;
+      g = { ...tmpl, id: randomUUID() };
+      T.modifier_groups.push(g);
+    }
+    const group = g;
+    Object.assign(group, { name_en: sg.name_en, name_es: sg.name_es, min_select: sg.min_select, max_select: sg.max_select });
+    sg.options.forEach((o, i) => {
+      const ex = T.modifier_options.find((x) => x.group_id === group.id && x.name_en === o.en);
+      if (ex) ex.sort = i + 1;
+      else
+        T.modifier_options.push({ id: randomUUID(), group_id: group.id, name_en: o.en, name_es: o.es, price_delta_cents: o.delta ?? 0, is_default: false, available: true, sort: i + 1 });
+    });
+    return group;
+  };
+  const meatOld = T.modifier_groups.find((x) => x.name_en === "Bacon or sausage");
+  if (meatOld) meatOld.name_en = "Meat";
+  const meat = groupFor("meat", "Meat");
+  const eggs = groupFor("eggs", "Eggs");
+  const bread = groupFor("bread", "Bread");
+  const link = (productName: string, groupId: string, sort: number) => {
+    const p = T.products.find((x) => x.name_en === productName);
+    if (p && !T.product_modifier_groups.some((l) => l.product_id === p.id && l.group_id === groupId))
+      T.product_modifier_groups.push({ product_id: p.id, group_id: groupId, sort });
+  };
+  link("The Canuck", meat.id, 1);
+  for (const n of ["The Canuck", "Smashed Avocado"]) link(n, eggs.id, 2);
+  for (const n of ["The Canuck", "Smashed Avocado", "French Omelette", "Shakshouka", "BLT Sandwich", "Deli Sandwich", "Veggie Sandwich", "Monte Cristo Sandwich"])
+    link(n, bread.id, 3);
+}
+
+/** Demo twin of the modifier section of migration 20261219000000. */
+function upgradeModifiersV5(state: DemoState) {
+  const T = state.tables;
+  const seeded = buildSeedRows();
+  const opt = (groupId: string, en: string) => T.modifier_options.find((o) => o.group_id === groupId && o.name_en === en);
+  // Protein: optional, with a "No protein" ticket line.
+  const meat = T.modifier_groups.find((x) => x.name_en === "Meat" || x.name_en === "Protein");
+  if (meat) {
+    Object.assign(meat, { name_en: "Protein", name_es: "Proteína", min_select: 0, max_select: 1, none_label_en: "No protein", none_label_es: "Sin proteína" });
+    ["Bacon", "Sausage", "Both (bacon & sausage)"].forEach((n, i) => {
+      const o = opt(meat.id, n);
+      if (o) o.sort = i;
+    });
+  }
+  for (const g of T.modifier_groups) {
+    g.none_label_en ??= null;
+    g.none_label_es ??= null;
+  }
+  // Milk: 3.25%, oat, almond, soy.
+  const milk = T.modifier_groups.find((x) => x.kind === "milk" && x.name_en === "Milk");
+  if (milk) {
+    const reg = opt(milk.id, "Regular milk");
+    if (reg) Object.assign(reg, { name_en: "3.25% Milk", name_es: "Leche 3.25%" });
+    const oat = opt(milk.id, "Oat milk");
+    if (oat) oat.name_en = "Oat Milk";
+    [
+      ["3.25% Milk", "Leche 3.25%"],
+      ["Oat Milk", "Leche de avena"],
+      ["Almond Milk", "Leche de almendra"],
+      ["Soy Milk", "Leche de soya"],
+    ].forEach(([en, es], i) => {
+      const o = opt(milk.id, en);
+      if (o) o.sort = i;
+      else T.modifier_options.push({ id: randomUUID(), group_id: milk.id, name_en: en, name_es: es, price_delta_cents: 0, is_default: false, available: true, sort: i });
+    });
+  }
+  // New groups: Side (potatoes / yogurt) and Coffee (regular / decaf).
+  const ensure = (name_en: string) => {
+    let g = T.modifier_groups.find((x) => x.name_en === name_en);
+    if (!g) {
+      const tmpl = seeded.modifier_groups.find((x) => x.name_en === name_en)!;
+      g = { ...tmpl, id: randomUUID(), sort: T.modifier_groups.length };
+      T.modifier_groups.push(g);
+      const group = g;
+      for (const o of seeded.modifier_options.filter((x) => x.group_id === tmpl.id))
+        T.modifier_options.push({ ...o, id: randomUUID(), group_id: group.id });
+    }
+    return g;
+  };
+  const side = ensure("Side");
+  const coffee = ensure("Coffee");
+  const link = (productName: string, groupId: string, sort: number) => {
+    const p = T.products.find((x) => x.name_en === productName);
+    if (p && !T.product_modifier_groups.some((l) => l.product_id === p.id && l.group_id === groupId))
+      T.product_modifier_groups.push({ product_id: p.id, group_id: groupId, sort, excluded_option_ids: [] });
+  };
+  for (const n of ["The Canuck", "French Omelette"]) link(n, side.id, 4);
+  for (const n of ["Espresso", "Canadiano", "Cappuccino", "Latte", "Flat White", "Macchiato", "Cortado", "Mocha", "Frappe"]) link(n, coffee.id, -1);
+}
+
+/** Mark the demo state dirty after a direct mutation (e.g. credentials). */
+export function touchDemo() {
+  persist();
+}
+
+export function resetDemo() {
+  g.__emDemo = freshState();
+  persist();
+  demoBus().emit("change", { table: "*" });
+}
+
+function matches(row: Record<string, unknown>, filter?: Record<string, Cond | undefined>) {
+  if (!filter) return true;
+  for (const [col, cond] of Object.entries(filter)) {
+    if (cond === undefined) continue;
+    const v = row[col] as string | number | boolean | null | undefined;
+    if (cond === null) {
+      if (v !== null && v !== undefined) return false;
+    } else if (typeof cond === "object") {
+      if ("in" in cond) {
+        if (!cond.in.includes(v as string | number)) return false;
+      } else if ("gte" in cond) {
+        if (v === null || v === undefined || v < cond.gte) return false;
+      } else if ("lt" in cond) {
+        if (v === null || v === undefined || v >= cond.lt) return false;
+      } else if ("neq" in cond) {
+        if (v === cond.neq) return false;
+      } else if ("notNull" in cond) {
+        if (v === null || v === undefined) return false;
+      }
+    } else if (v !== cond) return false;
+  }
+  return true;
+}
+
+const clone = <T,>(x: T): T => structuredClone(x);
+
+function emit(table: TableName) {
+  persist();
+  demoBus().emit("change", { table });
+}
+
+export const demoDb: Db = {
+  async select(table, filter, opts?: SelectOpts<never>) {
+    let rows = (demoState().tables[table] as unknown as Record<string, unknown>[]).filter(
+      (r) => matches(r, filter as Record<string, Cond>),
+    );
+    if (opts?.order?.length) {
+      rows = [...rows].sort((a, b) => {
+        for (const o of opts.order!) {
+          const av = a[o.col] as string | number;
+          const bv = b[o.col] as string | number;
+          if (av === bv) continue;
+          const r = av > bv ? 1 : -1;
+          return o.asc === false ? -r : r;
+        }
+        return 0;
+      });
+    }
+    if (opts?.limit) rows = rows.slice(0, opts.limit);
+    return clone(rows) as never;
+  },
+
+  async insert(table, input) {
+    const list = Array.isArray(input) ? input : [input];
+    const now = new Date().toISOString();
+    const out = list.map((r) => {
+      const row = { id: randomUUID(), created_at: now, ...r } as Record<string, unknown>;
+      if (table === "product_modifier_groups") delete row.id;
+      return row;
+    });
+    (demoState().tables[table] as unknown as Record<string, unknown>[]).push(...out);
+    emit(table);
+    return clone(out) as never;
+  },
+
+  async update(table, filter, patch) {
+    const rows = (demoState().tables[table] as unknown as Record<string, unknown>[]).filter(
+      (r) => matches(r, filter as Record<string, Cond>),
+    );
+    for (const r of rows) Object.assign(r, patch);
+    if (rows.length) emit(table);
+    return clone(rows) as never;
+  },
+
+  async remove(table, filter) {
+    const state = demoState();
+    const list = state.tables[table] as unknown as Record<string, unknown>[];
+    (state.tables as Record<string, unknown>)[table] = list.filter(
+      (r) => !matches(r, filter as Record<string, Cond>),
+    );
+    emit(table);
+  },
+
+  async placeOrder(input: PlaceOrderInput) {
+    const state = demoState();
+    const existing = state.tables.orders.find(
+      (o) => o.client_request_id === input.order.client_request_id,
+    );
+    if (existing) return { order: clone(existing), duplicate: true };
+
+    const now = new Date().toISOString();
+    const order: Order = {
+      id: randomUUID(),
+      order_number: ++state.orderSeq,
+      status: "NEW",
+      payment_method: "PAY_AT_COUNTER",
+      payment_status: "PENDING",
+      paid_method: null,
+      paid_amount_cents: null,
+      paid_at: null,
+      paid_by: null,
+      refunded_at: null,
+      refunded_by: null,
+      refund_reason: null,
+      handled_by: null,
+      handled_at: null,
+      created_at: now,
+      ready_at: null,
+      completed_at: null,
+      cancelled_at: null,
+      cancelled_by: null,
+      ...input.order,
+    };
+    const stations = [...new Set(input.items.map((i) => i.station))];
+    const tickets: StationTicket[] = stations.map((station) => ({
+      id: randomUUID(),
+      order_id: order.id,
+      order_number: order.order_number,
+      table_name: order.table_name,
+      station,
+      status: "NEW",
+      assigned_employee_id: null,
+      accepted_by: null,
+      accepted_at: null,
+      started_by: null,
+      started_at: null,
+      ready_at: null,
+      completed_by: null,
+      completed_at: null,
+      created_at: now,
+    }));
+    const items: OrderItem[] = input.items.map((i) => ({
+      id: randomUUID(),
+      order_id: order.id,
+      ticket_id: tickets.find((t) => t.station === i.station)!.id,
+      status: "NEW",
+      accepted_by: null,
+      accepted_at: null,
+      prepared_by: null,
+      started_at: null,
+      ready_by: null,
+      ready_at: null,
+      completed_by: null,
+      completed_at: null,
+      created_at: now,
+      ...i,
+    }));
+    state.tables.orders.push(order);
+    state.tables.station_tickets.push(...tickets);
+    state.tables.order_items.push(...items);
+    state.tables.order_activity.push({
+      id: randomUUID(),
+      order_id: order.id,
+      ticket_id: null,
+      item_id: null,
+      employee_id: null,
+      action: "ORDER_PLACED",
+      from_status: null,
+      to_status: "NEW",
+      details: `${items.length} line(s) → ${stations.join(" + ")} · pay ${order.payment_method_selected ?? "?"}`,
+      created_at: now,
+    });
+    emit("orders");
+    return { order: clone(order), duplicate: false };
+  },
+
+  async confirmPayment(input) {
+    const state = demoState();
+    const o = state.tables.orders.find((x) => x.id === input.orderId);
+    if (!o || o.payment_status !== "PENDING" || o.status === "CANCELLED") throw new Error("NOT_PENDING");
+    if (o.subtotal_cents + o.tax_cents + input.tipCents + input.roundingCents !== input.totalCents)
+      throw new Error("BREAKDOWN_MISMATCH");
+    const now = new Date().toISOString();
+    Object.assign(o, {
+      payment_status: "PAID",
+      paid_method: input.method,
+      tip_cents: input.tipCents,
+      tip_percent: input.method === "CASH" ? null : o.tip_percent,
+      rounding_cents: input.roundingCents,
+      total_cents: input.totalCents,
+      paid_amount_cents: input.totalCents,
+      paid_at: now,
+      paid_by: input.employeeId,
+    });
+    state.tables.payments.push({
+      id: randomUUID(),
+      order_id: o.id,
+      kind: "PAYMENT",
+      method: input.method,
+      amount_cents: o.total_cents,
+      subtotal_cents: o.subtotal_cents,
+      tax_cents: o.tax_cents,
+      tip_cents: o.tip_cents,
+      rounding_cents: o.rounding_cents,
+      recorded_by: input.employeeId,
+      note: input.note,
+      created_at: now,
+    });
+    state.tables.order_activity.push({
+      id: randomUUID(),
+      order_id: o.id,
+      ticket_id: null,
+      item_id: null,
+      employee_id: input.employeeId,
+      action: "PAYMENT_CONFIRMED",
+      from_status: null,
+      to_status: null,
+      details: `${input.method} ${o.total_cents}¢`,
+      created_at: now,
+    });
+    emit("payments");
+    emit("orders");
+    return clone(o);
+  },
+
+  async refundPayment(orderId, employeeId, reason) {
+    const state = demoState();
+    const o = state.tables.orders.find((x) => x.id === orderId);
+    if (!o || o.payment_status !== "PAID" || !o.paid_method) throw new Error("NOT_PAID");
+    const now = new Date().toISOString();
+    Object.assign(o, { payment_status: "REFUNDED", refunded_at: now, refunded_by: employeeId, refund_reason: reason });
+    state.tables.payments.push({
+      id: randomUUID(),
+      order_id: o.id,
+      kind: "REFUND",
+      method: o.paid_method,
+      amount_cents: o.total_cents,
+      subtotal_cents: o.subtotal_cents,
+      tax_cents: o.tax_cents,
+      tip_cents: o.tip_cents,
+      rounding_cents: o.rounding_cents,
+      recorded_by: employeeId,
+      note: reason,
+      created_at: now,
+    });
+    state.tables.order_activity.push({
+      id: randomUUID(),
+      order_id: o.id,
+      ticket_id: null,
+      item_id: null,
+      employee_id: employeeId,
+      action: "PAYMENT_REFUNDED",
+      from_status: null,
+      to_status: null,
+      details: reason ?? "",
+      created_at: now,
+    });
+    emit("payments");
+    emit("orders");
+    return clone(o);
+  },
+};

@@ -1,0 +1,311 @@
+// Migration + RLS test on PGlite (Postgres in WASM) — never touches a real database.
+// One-time:  npm i --no-save @electric-sql/pglite
+// Run:       npm run test:db
+import { PGlite } from "@electric-sql/pglite";
+import fs from "node:fs";
+const [init, pay, cashier, staff, final, promos, grants, setup] = process.argv.slice(2).map((f) => fs.readFileSync(f, "utf8"));
+let pass = 0, fail = 0;
+const ok = (c, m, x) => { if (c) { pass++; console.log("  ✓", m); } else { fail++; console.log("  ✗", m, x === undefined ? "" : JSON.stringify(x)); } };
+const throws = async (fn) => { try { await fn(); return false; } catch { return true; } };
+const db = new PGlite();
+await db.exec(`create role anon; create role authenticated; create role service_role;
+  create schema auth; create table auth.users (id uuid primary key);
+  create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.uid', true),'')::uuid $$;
+  create schema storage; create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+  create publication supabase_realtime;`);
+await db.exec(init);
+ok(true, "1/6 init applied");
+const t = (await db.query(`insert into dining_tables(number,name,code) values (1,'Table 1','abc') returning id`)).rows[0].id;
+await db.query(`insert into categories(slug,name_en,name_es) values ('brunch','Brunch','Brunch'),('lunch','Lunch','Almuerzo')`);
+await db.exec(pay);
+ok(true, "2/6 payments/extras/analytics applied");
+// Legacy staff + an order whose kitchen ticket was accepted (before attribution existed).
+const legacyAdmin = (await db.query(`insert into employees(full_name,email,role) values ('Old Boss','boss@x','ADMIN') returning id`)).rows[0].id;
+const cook = (await db.query(`insert into employees(full_name,email,role) values ('Cook','cook@x','KITCHEN') returning id`)).rows[0].id;
+const barista = (await db.query(`insert into employees(full_name,email,role) values ('Bar','bar@x','BARISTA') returning id`)).rows[0].id;
+const cat = (await db.query(`select id from categories limit 1`)).rows[0].id;
+const pk = (await db.query(`insert into products(category_id,name_en,name_es,price_cents,station) values ($1,'Eggs','Huevos',1000,'KITCHEN') returning id`, [cat])).rows[0].id;
+const pb = (await db.query(`insert into products(category_id,name_en,name_es,price_cents,station) values ($1,'Latte','Latte',500,'BARISTA') returning id`, [cat])).rows[0].id;
+const payload = (n) => JSON.stringify({ order: { table_id: t, table_name: "Table 1", subtotal_cents: 1500, tax_cents: 195, tip_cents: 0, rounding_cents: 0, total_cents: 1695, tax_rate_bps: 1300, payment_method_selected: null, public_token: "tok" + n, client_request_id: crypto.randomUUID() },
+  items: [{ product_id: pk, station: "KITCHEN", name_en: "Eggs", name_es: "Huevos", quantity: 1, unit_price_cents: 1000, line_total_cents: 1000 }, { product_id: pb, station: "BARISTA", name_en: "Latte", name_es: "Latte", quantity: 1, unit_price_cents: 500, line_total_cents: 500 }] });
+await db.query(`select place_order($1::jsonb)`, [payload(1)]);
+await db.query(`select place_order($1::jsonb)`, [payload(2)]);
+const [oA] = (await db.query(`select id from orders order by order_number`)).rows.map((r) => r.id);
+// Order A: barista accepted at 10:00, kitchen at 10:05 → owner = barista. Order B: never accepted.
+await db.query(`update station_tickets set accepted_by=$2, accepted_at='2026-12-01T10:05:00Z', status='ACCEPTED' where order_id=$1 and station='KITCHEN'`, [oA, cook]);
+await db.query(`update station_tickets set accepted_by=$2, accepted_at='2026-12-01T10:00:00Z', status='ACCEPTED' where order_id=$1 and station='BARISTA'`, [oA, barista]);
+
+// (The enum value from 3/5 is used by 4/5, which is why they are separate files:
+// Postgres can't use a new enum value inside the transaction that added it.)
+await db.exec(cashier);
+ok(true, "3/5 cashier enum value applied (historical)");
+await db.exec(staff);
+ok(true, "4/5 staff accounts & attribution applied");
+await db.exec(cashier); await db.exec(staff);
+ok(true, "3/5 + 4/5 re-run safely (idempotent)");
+
+section("Backfill & schema");
+function section(s) { console.log("\n■ " + s); }
+const owners = (await db.query(`select id, handled_by, handled_at from orders order by order_number`)).rows;
+ok(owners[0].handled_by === barista && new Date(owners[0].handled_at).toISOString() === "2026-12-01T10:00:00.000Z", "handled_by backfilled with the FIRST acceptor (barista at 10:00, not kitchen at 10:05)", owners[0]);
+ok(owners[1].handled_by === null, "never-accepted order stays unattributed");
+const emp = (await db.query(`select session_version, failed_login_count, must_change_password, username from employees where id=$1`, [legacyAdmin])).rows[0];
+ok(emp.session_version === 1 && emp.failed_login_count === 0 && emp.must_change_password === false && emp.username === null, "existing employees get safe defaults", emp);
+ok((await db.query(`select 1 from roles where role='CASHIER'`)).rows.length === 1, "before 5/5: CASHIER role row present");
+await db.query(`insert into employees(full_name,username,role,can_take_payments) values ('Carla','carla','CASHIER',true)`);
+ok(true, "before 5/5: username-only CASHIER account (email optional)");
+ok(await throws(() => db.query(`insert into employees(full_name,role) values ('Nobody','KITCHEN')`)), "account without email AND username rejected");
+ok(await throws(() => db.query(`insert into employees(full_name,username,role) values ('X','Bad Name','KITCHEN')`)), "invalid username format rejected");
+ok(await throws(() => db.query(`insert into employees(full_name,username,role) values ('X','carla','KITCHEN')`)), "duplicate username rejected");
+ok(await throws(() => db.query(`insert into employees(full_name,email,role) values ('X','BOSS@x','KITCHEN')`)), "duplicate email rejected case-insensitively");
+const tok = { e: legacyAdmin, h: "a".repeat(64) };
+await db.query(`insert into account_tokens(employee_id,kind,token_hash,expires_at) values ($1,'INVITE',$2, now() + interval '72 hours')`, [tok.e, tok.h]);
+ok(await throws(() => db.query(`insert into account_tokens(employee_id,kind,token_hash,expires_at) values ($1,'INVITE',$2, now())`, [tok.e, tok.h])), "token hashes are unique");
+ok(await throws(() => db.query(`insert into account_tokens(employee_id,kind,token_hash,expires_at) values ($1,'MAGIC','b', now())`, [tok.e])), "token kind restricted to INVITE/RESET");
+await db.query(`insert into staff_audit_log(employee_id,actor_id,action,details) values ($1,$1,'LOGIN',null)`, [legacyAdmin]);
+// A payment recorded by the cashier before the change: its history must survive.
+const carlaId = (await db.query(`select id from employees where username='carla'`)).rows[0].id;
+await db.query(`update employees set can_take_payments=true where id=$1`, [cook]); // legacy toggle on a cook
+
+section("5/5 Barista payments, language, time clock, breakfast modifiers, sounds");
+// Legacy menu as seeded before: "Bacon or sausage" on The Canuck, no eggs/bread groups.
+const brunch = (await db.query(`select id from categories where slug='brunch'`)).rows[0].id;
+const prod = async (name) => (await db.query(`insert into products(category_id,name_en,name_es,price_cents,station) values ($1,$2,$2,1500,'KITCHEN') returning id`, [brunch, name])).rows[0].id;
+const P = {};
+for (const n of ["The Canuck", "Smashed Avocado", "French Omelette", "Shakshouka", "BLT Sandwich", "Deli Sandwich", "Veggie Sandwich", "Monte Cristo Sandwich", "Steak Sandwich", "French Toast", "Colombian"]) P[n] = await prod(n);
+const legacyMeat = (await db.query(`insert into modifier_groups(name_en,name_es,kind,min_select,max_select) values ('Bacon or sausage','Tocino o salchicha','choice',1,1) returning id`)).rows[0].id;
+await db.query(`insert into modifier_options(group_id,name_en,name_es) values ($1,'Bacon','Tocino'),($1,'Sausage','Salchicha')`, [legacyMeat]);
+await db.query(`insert into product_modifier_groups(product_id,group_id,sort) values ($1,$2,0)`, [P["The Canuck"], legacyMeat]);
+await db.query(`insert into employee_shifts(employee_id,station,started_at,ended_at) values ($1,'KITCHEN','2026-12-01T13:00:00Z','2026-12-01T21:00:00Z')`, [cook]);
+await db.query(`select confirm_payment($1,'CASH',0,0,1695,$2,null)`, [oA, carlaId]); // paid at the counter by the cashier
+const paysBefore = (await db.query(`select count(*)::int c from payments`)).rows[0].c;
+const auditBefore = (await db.query(`select count(*)::int c from staff_audit_log`)).rows[0].c;
+
+await db.exec(final);
+ok(true, "5/5 applied");
+await db.exec(final);
+ok(true, "5/5 re-run safely (idempotent)");
+
+const roleOf = async (id) => (await db.query(`select role::text, can_take_payments, preferred_language from employees where id=$1`, [id])).rows[0];
+const carla = await roleOf(carlaId);
+ok(carla.role === "BARISTA" && carla.can_take_payments === true, "former CASHIER account is now a BARISTA who takes payments", carla);
+ok((await roleOf(cook)).can_take_payments === false, "Kitchen loses any payment permission (legacy toggle cleared)");
+ok((await roleOf(barista)).can_take_payments === true && (await roleOf(legacyAdmin)).can_take_payments === true, "every Barista and Boss takes payments");
+ok((await db.query(`select 1 from roles where role='CASHIER'`)).rows.length === 0, "CASHIER removed from the roles table");
+ok(await throws(() => db.query(`insert into employees(full_name,username,role) values ('New','newcash','CASHIER')`)), "a CASHIER account can no longer be created");
+ok(await throws(() => db.query(`update employees set role='CASHIER' where id=$1`, [barista])), "nobody can be switched back to CASHIER");
+ok(await throws(() => db.query(`update employees set can_take_payments=true where id=$1`, [cook])), "Kitchen can't be given payment permission (check constraint)");
+ok(paysBefore === 1 && (await db.query(`select count(*)::int c from payments where recorded_by=$1`, [carlaId])).rows[0].c === 1, "payment history preserved: the cashier's payment still credits the same person");
+ok((await db.query(`select count(*)::int c from staff_audit_log`)).rows[0].c === auditBefore, "audit history preserved");
+ok(carla.preferred_language === "en", "preferred_language defaults to en");
+await db.query(`update employees set preferred_language='es' where id=$1`, [carlaId]);
+ok(await throws(() => db.query(`update employees set preferred_language='fr' where id=$1`, [carlaId])), "only en / es languages allowed");
+
+// time clock
+await db.query(`insert into employee_shifts(employee_id,station,started_at) values ($1,'KITCHEN',now())`, [cook]);
+ok(await throws(() => db.query(`insert into employee_shifts(employee_id,station,started_at) values ($1,'KITCHEN',now())`, [cook])), "second open shift for the same employee rejected (no duplicate clock-in)");
+ok(await throws(() => db.query(`insert into employee_shifts(employee_id,started_at,ended_at) values ($1,'2026-12-02T10:00:00Z','2026-12-02T09:00:00Z')`, [barista])), "clock-out before clock-in rejected");
+const cols = (await db.query(`select column_name from information_schema.columns where table_name='employee_shifts'`)).rows.map((r) => r.column_name);
+ok(["original_started_at", "original_ended_at", "corrected_at", "corrected_by", "correction_reason", "ended_by"].every((c) => cols.includes(c)), "correction columns present", cols);
+ok((await db.query(`select count(*)::int c from employee_shifts where employee_id=$1 and ended_at is not null`, [cook])).rows[0].c === 1, "existing shift history preserved");
+
+// modifiers
+const grp = async (name) => (await db.query(`select g.id, g.name_es, g.min_select, g.max_select, array_agg(o.name_en order by o.sort) opts from modifier_groups g join modifier_options o on o.group_id=g.id where g.name_en=$1 group by g.id`, [name])).rows;
+const meat = await grp("Meat"), eggs = await grp("Eggs"), bread = await grp("Bread");
+ok(meat.length === 1 && meat[0].id === legacyMeat && JSON.stringify(meat[0].opts) === JSON.stringify(["Sausage", "Bacon", "Both (bacon & sausage)"]), "existing meat group renamed Meat with Sausage / Bacon / Both", meat);
+ok(eggs.length === 1 && eggs[0].min_select === 1 && eggs[0].max_select === 1 && JSON.stringify(eggs[0].opts) === JSON.stringify(["Over Easy", "Medium", "Well Done", "Scrambled", "Poached"]), "Eggs group: required, single choice, 5 preparations", eggs);
+ok(bread.length === 1 && bread[0].min_select === 1 && JSON.stringify(bread[0].opts) === JSON.stringify(["Multigrain Bread", "White Bread"]), "Bread group: required, Multigrain / White", bread);
+ok((await db.query(`select count(*)::int c from modifier_groups where name_en in ('Eggs','Bread','Meat')`)).rows[0].c === 3, "re-run created no duplicate groups");
+const linked = async (p) => (await db.query(`select g.name_en from product_modifier_groups l join modifier_groups g on g.id=l.group_id where l.product_id=$1 order by l.sort`, [P[p]])).rows.map((r) => r.name_en).join(",");
+ok((await linked("The Canuck")) === "Meat,Eggs,Bread", "The Canuck: Meat, Eggs, Bread (in that order)", await linked("The Canuck"));
+ok((await linked("Smashed Avocado")) === "Eggs,Bread", "Smashed Avocado: Eggs, Bread");
+for (const p of ["French Omelette", "Shakshouka", "BLT Sandwich", "Deli Sandwich", "Veggie Sandwich", "Monte Cristo Sandwich"]) ok((await linked(p)).includes("Bread"), `${p} offers the bread choice`);
+for (const p of ["Steak Sandwich", "French Toast", "Colombian"]) ok((await linked(p)) === "", `${p} (no sliced bread / fixed eggs) has no new groups`);
+const bucket = (await db.query(`select public, file_size_limit, allowed_mime_types from storage.buckets where id='notification-sounds'`)).rows[0];
+ok(bucket && bucket.file_size_limit === 3145728n || bucket?.file_size_limit == 3145728, "notification-sounds bucket limited to 3 MB", bucket);
+ok(bucket && JSON.stringify(bucket.allowed_mime_types) === '["audio/mpeg"]', "notification-sounds bucket accepts audio/mpeg only", bucket);
+
+section("RLS");
+const users = { admin: crypto.randomUUID(), cook: crypto.randomUUID(), carla: crypto.randomUUID(), flagged: crypto.randomUUID(), gone: crypto.randomUUID() };
+for (const id of Object.values(users)) await db.query(`insert into auth.users values ($1)`, [id]);
+await db.query(`update employees set auth_user_id=$1 where id=$2`, [users.admin, legacyAdmin]);
+await db.query(`update employees set auth_user_id=$1 where id=$2`, [users.cook, cook]);
+await db.query(`update employees set auth_user_id=$1 where username='carla'`, [users.carla]);
+await db.query(`update employees set auth_user_id=$1 where id=$2`, [users.flagged, barista]);
+await db.query(`insert into employees(full_name,email,role,auth_user_id,active) values ('Gone','gone@x','KITCHEN',$1,false)`, [users.gone]);
+await db.exec(`grant usage on schema public to anon, authenticated; grant select, insert, update, delete on all tables in schema public to anon, authenticated;`);
+async function as(role, uid, sql) {
+  await db.exec(`set role ${role}; select set_config('request.jwt.uid', '${uid ?? ""}', false);`);
+  try { return (await db.query(sql)).rows; } catch { return "ERR"; } finally { await db.exec("reset role"); }
+}
+const n = (r) => (Array.isArray(r) ? r.length : r);
+ok(n(await as("anon", null, "select * from account_tokens")) === 0, "anon cannot read account_tokens");
+ok(n(await as("authenticated", users.admin, "select * from account_tokens")) === 0, "even the Boss cannot read account_tokens through the API (server only)");
+ok(n(await as("anon", null, "select * from staff_audit_log")) === 0, "anon cannot read the audit log");
+ok(n(await as("authenticated", users.cook, "select * from staff_audit_log")) === 0, "kitchen cannot read the audit log");
+ok(n(await as("authenticated", users.admin, "select * from staff_audit_log")) === 1, "Boss reads the audit log");
+ok(n(await as("anon", null, "select * from employees")) === 0, "anon cannot read employees");
+const cookSees = await as("authenticated", users.cook, "select id from employees");
+ok(Array.isArray(cookSees) && cookSees.length === 1 && cookSees[0].id === cook, "staff read only their own employee row", cookSees);
+ok(n(await as("authenticated", users.gone, "select id from employees")) === 0, "deactivated staff read nothing");
+ok(n(await as("authenticated", users.admin, "select id from employees")) >= 5, "Boss reads every employee");
+ok(n(await as("authenticated", users.cook, "select * from payments")) === 0, "kitchen cannot read payments");
+ok(n(await as("authenticated", users.carla, "select * from payments")) >= 1, "former cashier (now Barista) reads payments");
+ok(n(await as("authenticated", users.flagged, "select * from payments")) >= 1, "Barista reads payments");
+ok(n(await as("authenticated", users.cook, "select * from employee_shifts")) === 2 && n(await as("authenticated", users.flagged, "select * from employee_shifts")) === 0, "staff read only their own shifts");
+ok(n(await as("authenticated", users.admin, "select * from employee_shifts")) >= 2, "Boss reads every shift");
+ok(n(await as("authenticated", users.gone, "select * from payments")) === 0, "deactivated staff cannot read payments");
+for (const [label, sql] of [
+  ["cook promotes self to ADMIN", `update employees set role='ADMIN' where auth_user_id='${users.cook}' returning id`],
+  ["cook resets own lockout", `update employees set failed_login_count=0, locked_until=null where auth_user_id='${users.cook}' returning id`],
+  ["barista creates an account", `insert into employees(full_name,username,role) values ('Evil','evil','ADMIN') returning id`],
+  ["cook edits own hours", `update employee_shifts set started_at=started_at - interval '3 hours' returning id`],
+  ["cook clocks in through the API", `insert into employee_shifts(employee_id,started_at) values ('${cook}',now()) returning id`],
+  ["cook deletes a shift", `delete from employee_shifts returning id`],
+  ["cook changes own language through the API", `update employees set preferred_language='es' where auth_user_id='${users.cook}' returning id`],
+  ["cook gives self payment permission", `update employees set can_take_payments=true where auth_user_id='${users.cook}' returning id`],
+  ["Boss inserts a token directly", `insert into account_tokens(employee_id,kind,token_hash,expires_at) values ('${legacyAdmin}','RESET','zz',now()) returning id`],
+  ["cook writes the audit log", `insert into staff_audit_log(action) values ('FAKE') returning id`],
+  ["cook deletes audit entries", `delete from staff_audit_log returning id`],
+  ["cook re-assigns order ownership", `update orders set handled_by='${cook}' returning id`],
+]) {
+  const r = await as("authenticated", label.startsWith("Boss") ? users.admin : label.startsWith("barista") ? users.flagged : users.cook, sql);
+  ok(r === "ERR" || (Array.isArray(r) && r.length === 0), `blocked: ${label}`, r);
+}
+ok((await db.query(`select role from employees where id=$1`, [cook])).rows[0].role === "KITCHEN", "cook is still KITCHEN");
+ok((await db.query(`select count(*)::int c from staff_audit_log`)).rows[0].c === auditBefore, "audit log untouched");
+
+section("6/6 Menu options, station products, Promotions & Specials");
+// Legacy milk group (before 6/6): "Regular milk" / "Oat milk" on the Latte.
+const milkG = (await db.query(`insert into modifier_groups(name_en,name_es,kind,min_select,max_select) values ('Milk','Leche','milk',1,1) returning id`)).rows[0].id;
+await db.query(`insert into modifier_options(group_id,name_en,name_es,price_delta_cents,is_default,sort) values ($1,'Regular milk','Leche regular',0,true,0),($1,'Oat milk','Leche de avena',50,false,1)`, [milkG]);
+await db.query(`insert into product_modifier_groups(product_id,group_id,sort) values ($1,$2,2)`, [pb, milkG]);
+await db.query(`update products set name_en='Latte' where id=$1`, [pb]);
+const ordersBefore6 = (await db.query(`select count(*)::int c from orders`)).rows[0].c;
+const itemsBefore6 = (await db.query(`select count(*)::int c from order_items`)).rows[0].c;
+const paysBefore6 = (await db.query(`select count(*)::int c from payments`)).rows[0].c;
+await db.exec(promos);
+ok(true, "6/6 applied");
+await db.exec(promos);
+ok(true, "6/6 re-run safely (idempotent)");
+ok((await db.query(`select count(*)::int c from orders`)).rows[0].c === ordersBefore6
+  && (await db.query(`select count(*)::int c from order_items`)).rows[0].c === itemsBefore6
+  && (await db.query(`select count(*)::int c from payments`)).rows[0].c === paysBefore6, "order, item and payment history untouched");
+const perms = (await db.query(`select can_manage_products, can_manage_promotions from employees where id=$1`, [cook])).rows[0];
+ok(perms.can_manage_products === true && perms.can_manage_promotions === false, "staff: may manage station products, promotions off until the Boss grants it", perms);
+const prot = (await db.query(`select g.id, g.name_es, g.min_select, g.max_select, g.none_label_en, g.none_label_es, array_agg(o.name_en order by o.sort) opts from modifier_groups g join modifier_options o on o.group_id=g.id where g.name_en='Protein' group by g.id`)).rows;
+ok(prot.length === 1 && prot[0].id === legacyMeat && prot[0].min_select === 0 && prot[0].max_select === 1, "Meat became the optional Protein group (same row, min 0, max 1)", prot);
+ok(prot[0]?.none_label_en === "No protein" && prot[0]?.none_label_es === "Sin proteína", "Protein prints No protein / Sin proteína when nothing is chosen");
+ok(JSON.stringify(prot[0]?.opts) === JSON.stringify(["Bacon", "Sausage", "Both (bacon & sausage)"]), "Protein options: Bacon, Sausage, Both", prot[0]?.opts);
+const milks = (await db.query(`select name_en, name_es, price_delta_cents, is_default from modifier_options where group_id=$1 order by sort`, [milkG])).rows;
+ok(JSON.stringify(milks.map((m) => m.name_en)) === JSON.stringify(["3.25% Milk", "Oat Milk", "Almond Milk", "Soy Milk"]), "milks: 3.25%, oat, almond, soy (renamed in place, not duplicated)", milks);
+ok(milks[0].is_default && milks[1].price_delta_cents === 50 && milks[2].price_delta_cents === 0, "existing prices and default kept; new milks start at $0.00", milks);
+const side = (await db.query(`select g.min_select, array_agg(o.name_en order by o.sort) opts, bool_or(o.is_default and o.name_en like 'Potatoes%') pdef from modifier_groups g join modifier_options o on o.group_id=g.id where g.name_en='Side' group by g.id`)).rows;
+ok(side.length === 1 && side[0].min_select === 1 && side[0].pdef && side[0].opts[1] === "Yogurt instead of potatoes", "Side: potatoes (default) or yogurt instead — a substitution, exactly one", side);
+const coffee = (await db.query(`select array_agg(o.name_en order by o.sort) opts from modifier_groups g join modifier_options o on o.group_id=g.id where g.name_en='Coffee' group by g.id`)).rows;
+ok(coffee.length === 1 && coffee[0].opts.join("|") === "Regular (caffeinated)|Decaf (decaffeinated)", "Coffee: Regular / Decaf", coffee);
+ok((await linked("The Canuck")) === "Protein,Eggs,Bread,Side", "The Canuck: Protein, Eggs, Bread, Side", await linked("The Canuck"));
+ok((await linked("French Omelette")) === "Bread,Side", "French Omelette: Bread, Side", await linked("French Omelette"));
+const latteGroups = (await db.query(`select g.name_en from product_modifier_groups l join modifier_groups g on g.id=l.group_id where l.product_id=$1 order by l.sort`, [pb])).rows.map((r) => r.name_en).join(",");
+ok(latteGroups === "Coffee,Milk", "Latte: Coffee (first), Milk", latteGroups);
+ok((await db.query(`select count(*)::int c from modifier_groups where name_en in ('Side','Coffee','Protein')`)).rows[0].c === 3, "re-run created no duplicate groups");
+ok((await db.query(`select excluded_option_ids from product_modifier_groups limit 1`)).rows[0].excluded_option_ids.length === 0, "per-product option exclusions default to none");
+
+// promotions: constraints
+const promo = async (vals) => (await db.query(`insert into promotions(internal_name,title_en,title_es,pricing,pricing_value,active,starts_at,ends_at) values ($1,$1,$1,$2,$3,$4,$5,$6) returning id`, vals)).rows[0].id;
+ok(await throws(() => promo(["bad", "PERCENT", 150, true, null, null])), "percent discount over 100 rejected");
+ok(await throws(() => promo(["bad", "BOGUS", 0, true, null, null])), "unknown pricing kind rejected");
+ok(await throws(() => promo(["bad", "AMOUNT", -5, true, null, null])), "negative discount rejected");
+ok(await throws(() => promo(["bad", "PRICE", 1000, true, "2026-12-10T00:00:00Z", "2026-12-09T00:00:00Z"])), "end before start rejected");
+const live = await promo(["Live", "PRICE", 1500, true, "2026-01-01T00:00:00Z", "2099-01-01T00:00:00Z"]);
+const draft = await promo(["Draft", "PRICE", 1500, false, null, null]);
+const expired = await promo(["Expired", "PERCENT", 10, true, "2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z"]);
+const later = await promo(["Scheduled", "AMOUNT", 100, true, "2098-01-01T00:00:00Z", null]);
+for (const p of [live, draft, expired, later]) await db.query(`insert into promotion_products(promotion_id,product_id,sort) values ($1,$2,0),($1,$3,1)`, [p, pk, pb]);
+ok(await throws(() => db.query(`delete from products where id=$1`, [pk])), "a product used by a promotion can't be hard-deleted");
+
+// place_order v3 keeps the promotion snapshot
+const snap = { id: live, bundle: crypto.randomUUID(), title_en: "Live", title_es: "Live", regular_cents: 1000, discount_cents: 143 };
+const p3 = JSON.parse(payload(3)); p3.items[0].promotion_id = live; p3.items[0].promotion = snap; p3.items[0].unit_price_cents = 857; p3.items[0].line_total_cents = 857;
+await db.query(`select place_order($1::jsonb)`, [JSON.stringify(p3)]);
+const stored = (await db.query(`select promotion_id, promotion, unit_price_cents from order_items where promotion_id is not null`)).rows;
+ok(stored.length === 1 && stored[0].promotion_id === live && stored[0].promotion.discount_cents === 143 && stored[0].unit_price_cents === 857, "place_order v3 stores promotion_id + snapshot with the sold price", stored);
+ok((await db.query(`select count(*)::int c from order_items where promotion_id is null and order_id in (select id from orders where public_token='tok3')`)).rows[0].c === 1, "non-promo lines of the same order stay plain");
+ok(await throws(() => db.query(`delete from promotions where id=$1`, [live])), "a promotion that was sold can't be hard-deleted (history)");
+
+// RLS on promotions
+await db.exec(`grant select, insert, update, delete on promotions, promotion_products to anon, authenticated;`);
+const anonPromos = await as("anon", null, "select internal_name from promotions order by internal_name");
+ok(Array.isArray(anonPromos) && anonPromos.length === 1 && anonPromos[0].internal_name === "Live", "customers see only the live promotion (no drafts, expired or scheduled)", anonPromos);
+ok(n(await as("anon", null, "select * from promotion_products")) === 2, "customers see only the live promotion's products");
+ok(n(await as("authenticated", users.cook, "select * from promotions")) === 4, "staff read every promotion");
+for (const [label, who, sql] of [
+  ["anon creates a promotion", null, `insert into promotions(internal_name,title_en,title_es) values ('x','x','x') returning id`],
+  ["anon changes a promo price", null, `update promotions set pricing_value=1 returning id`],
+  ["cook changes a promo price", users.cook, `update promotions set pricing_value=1 returning id`],
+  ["cook activates a draft", users.cook, `update promotions set active=true where internal_name='Draft' returning id`],
+  ["Boss writes promotions directly (server only)", users.admin, `insert into promotions(internal_name,title_en,title_es) values ('x','x','x') returning id`],
+  ["cook adds a product to a promotion", users.cook, `insert into promotion_products(promotion_id,product_id) values ('${draft}','${pk}') returning id`],
+  ["cook deletes a promotion", users.cook, `delete from promotions returning id`],
+  ["cook grants self promotions permission", users.cook, `update employees set can_manage_promotions=true where auth_user_id='${users.cook}' returning id`],
+]) {
+  const r = await as(who ? "authenticated" : "anon", who, sql);
+  ok(r === "ERR" || (Array.isArray(r) && r.length === 0), `blocked: ${label}`, r);
+}
+ok((await db.query(`select pricing_value from promotions where id=$1`, [live])).rows[0].pricing_value === 1500, "promo price unchanged after the blocked attempts");
+const flyers = (await db.query(`select public, file_size_limit, allowed_mime_types from storage.buckets where id='promotion-flyers'`)).rows[0];
+ok(flyers && Number(flyers.file_size_limit) === 6291456 && JSON.stringify(flyers.allowed_mime_types) === '["image/jpeg","image/png","image/webp"]', "promotion-flyers bucket: JPG/PNG/WebP up to 6 MB", flyers);
+const pub = (await db.query(`select tablename from pg_publication_tables where pubname='supabase_realtime'`)).rows.map((r) => r.tablename);
+ok(["promotions", "promotion_products", "modifier_groups", "product_modifier_groups", "modifier_options", "products"].every((t) => pub.includes(t)), "realtime publishes promotions and option tables", pub);
+const popup = (await db.query(`select value from app_settings where key='promo_popup'`)).rows[0];
+ok(popup && popup.value.mode === "once_per_session", "popup setting defaults to once per visit", popup);
+
+section("7/7 Explicit API privileges");
+await db.exec(grants); await db.exec(grants);
+ok(true, "7/7 applied and re-run");
+const priv = async (q, role, table, p) => (await q.query(`select has_table_privilege($1, $2, $3) v`, [role, "public." + table, p])).rows[0].v;
+ok(await priv(db, "anon", "promotions", "SELECT") && !(await priv(db, "anon", "promotions", "INSERT")) && !(await priv(db, "authenticated", "orders", "UPDATE")), "browsers: read only (no insert/update), even after the broad test grant");
+ok(await priv(db, "service_role", "orders", "INSERT") && await priv(db, "service_role", "promotions", "DELETE"), "server role: full access");
+const noRls = (await db.query(`select c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='r' and not c.relrowsecurity`)).rows;
+ok(noRls.length === 0, "every public table has RLS enabled", noRls);
+ok(n(await as("anon", null, "select internal_name from promotions")) === 1, "anon still reads the live promotion through RLS");
+
+section("8/8 Initial setup: two primary Boss accounts");
+await db.exec(setup); await db.exec(setup);
+ok(true, "8/8 applied and re-run");
+const st = (await db.query(`select * from initial_setup`)).rows;
+ok(st.length === 1 && st[0].completed_at !== null && st[0].code_hash === null, "existing install with a Boss: setup is already closed", st[0]);
+ok(!(await priv(db, "anon", "initial_setup", "SELECT")) && !(await priv(db, "authenticated", "initial_setup", "SELECT")) && !(await priv(db, "authenticated", "initial_setup", "UPDATE")), "browsers have no access to initial_setup");
+ok(await priv(db, "service_role", "initial_setup", "UPDATE"), "the server can run the setup");
+ok(await throws(() => db.query(`insert into initial_setup (id) values (2)`)), "initial_setup holds a single row");
+ok(await throws(() => db.query(`update initial_setup set code_hash = 'plain-text-code'`)), "only a SHA-256 hex hash can be stored, never a plain code");
+const boss1 = (await db.query(`insert into employees(full_name,email,username,role,can_take_payments,primary_admin_slot) values ('Boss One','b1@x','bossone','ADMIN',true,1) returning id`)).rows[0].id;
+await db.query(`insert into employees(full_name,email,username,role,can_take_payments,primary_admin_slot) values ('Boss Two','b2@x','bosstwo','ADMIN',true,2)`);
+ok(true, "two primary Boss accounts (slots 1 and 2)");
+ok(await throws(() => db.query(`insert into employees(full_name,email,role,can_take_payments,primary_admin_slot) values ('Boss 3','b3@x','ADMIN',true,1)`)), "a second account in slot 1 is rejected (unique)");
+ok(await throws(() => db.query(`insert into employees(full_name,email,role,can_take_payments,primary_admin_slot) values ('Boss 3','b3@x','ADMIN',true,3)`)), "slot 3 is rejected: exactly two primary Bosses");
+ok(await throws(() => db.query(`insert into employees(full_name,email,role,primary_admin_slot) values ('Cook 2','c2@x','KITCHEN',1)`)), "only an ADMIN can hold a primary slot");
+ok(await throws(() => db.query(`update employees set active = false where id = $1`, [boss1])), "a primary Boss can't be deactivated");
+ok(await throws(() => db.query(`update employees set role = 'BARISTA' where id = $1`, [boss1])), "a primary Boss can't be demoted");
+ok(n(await as("anon", null, "select id from employees")) === 0, "anon still can't read employees");
+ok((await db.query(`select count(*)::int c from orders`)).rows[0].c > 0 && (await db.query(`select count(*)::int c from employees where primary_admin_slot is null`)).rows[0].c >= 3, "orders and existing staff untouched");
+
+section("Fresh database: all 8 before the menu is seeded");
+const fresh = new PGlite();
+await fresh.exec(`create role anon; create role authenticated; create role service_role;
+  create schema auth; create table auth.users (id uuid primary key);
+  create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.uid', true),'')::uuid $$;
+  create schema storage; create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+  create publication supabase_realtime;`);
+for (const m of [init, pay, cashier, staff, final, promos, grants, setup]) await fresh.exec(m);
+// Like a Supabase project created with "Grant API access to new tables automatically" OFF: no grants but ours.
+ok(await priv(fresh, "anon", "products", "SELECT") && await priv(fresh, "authenticated", "station_tickets", "SELECT") && !(await priv(fresh, "anon", "products", "INSERT")), "fresh project: browsers can read (RLS applies) but not write");
+ok(await priv(fresh, "service_role", "products", "INSERT") && (await fresh.query(`select has_sequence_privilege('service_role','public.order_number_seq','USAGE') v`)).rows[0].v, "fresh project: the server can write and number orders");
+ok(!(await fresh.query(`select has_function_privilege('anon','place_order(jsonb)','EXECUTE') v`)).rows[0].v && (await fresh.query(`select has_function_privilege('anon','current_staff_role()','EXECUTE') v`)).rows[0].v, "fresh project: anon can't call place_order but can evaluate RLS");
+ok((await fresh.query(`select count(*)::int c from modifier_groups`)).rows[0].c === 0, "all 8 apply on an empty database; modifiers come from the seed script, not the migration");
+ok((await fresh.query(`select count(*)::int c from roles`)).rows[0].c === 3, "roles: ADMIN, KITCHEN, BARISTA");
+const fst = (await fresh.query(`select completed_at, claimed_at, failed_attempts from initial_setup`)).rows;
+ok(fst.length === 1 && fst[0].completed_at === null && fst[0].claimed_at === null && fst[0].failed_attempts === 0, "empty database: initial setup is open (no Boss yet)", fst);
+ok(!(await priv(fresh, "anon", "initial_setup", "SELECT")) && await priv(fresh, "anon", "products", "SELECT"), "fresh project: initial_setup stays private even with default grants");
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

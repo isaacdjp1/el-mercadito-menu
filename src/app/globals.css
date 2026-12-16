@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+/* El Mercadito palette — warm paper neutrals with the house leaf green. */
+@theme {
+  --color-ink: #121211;
+  --color-ink-2: #3d3c38;
+  --color-ink-3: #6b6963;
+  --color-ink-4: #8e8b84;
+  --color-snow: #faf9f6;
+  --color-paper: #f2f0e9;
+  --color-linen: #e7e3d8;
+  --color-crema: #dcd5c4;
+  --color-leaf: #3d8c4a;
+  --color-leaf-dp: #2e6b38;
+  --color-leaf-l: #e6f0e6;
+  --color-leaf-br: #5fb06d;
+  --color-line: rgb(18 18 17 / 0.12);
+
+  --color-st-new: #c2410c;
+  --color-st-new-bg: #fff1e6;
+  --color-st-acc: #1d4ed8;
+  --color-st-acc-bg: #e8efff;
+  --color-st-prep: #7c3aed;
+  --color-st-prep-bg: #f1eaff;
+  --color-st-ready: #2e6b38;
+  --color-st-ready-bg: #e3f3e5;
+  --color-st-done: #57534e;
+  --color-st-done-bg: #eeece7;
+  --color-st-cancel: #b91c1c;
+  --color-st-cancel-bg: #fde8e8;
+
+  --font-display: var(--font-jost), "Futura", "Century Gothic", sans-serif;
+  --font-sans: var(--font-inter), -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  --ease-out-soft: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+}
+body {
+  background: var(--color-snow);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+@utility btn {
+  @apply inline-flex items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+}
+@utility btn-primary {
+  @apply btn bg-ink text-snow hover:bg-ink-2;
+}
+@utility btn-leaf {
+  @apply btn bg-leaf text-white hover:bg-leaf-dp;
+}
+@utility btn-ghost {
+  @apply btn border border-line bg-white/60 text-ink hover:bg-paper;
+}
+@utility btn-danger {
+  @apply btn border border-st-cancel/30 bg-white text-st-cancel hover:bg-st-cancel-bg;
+}
+@utility btn-sm {
+  @apply px-3.5 py-1.5 text-xs;
+}
+@utility btn-xl {
+  @apply px-6 py-4 text-base;
+}
+@utility input {
+  @apply w-full rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm text-ink outline-none transition placeholder:text-ink-4 focus:border-leaf focus:ring-2 focus:ring-leaf/20;
+}
+@utility label {
+  @apply mb-1.5 block text-xs font-semibold tracking-wide text-ink-3 uppercase;
+}
+@utility card {
+  @apply rounded-2xl border border-line bg-white;
+}
+@utility eyebrow {
+  @apply text-[0.7rem] font-semibold tracking-[0.16em] text-ink-3 uppercase;
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgb(194 65 12 / 0.45);
+  }
+  100% {
+    box-shadow: 0 0 0 14px rgb(194 65 12 / 0);
+  }
+}
+.animate-sheet {
+  animation: sheet-up 0.38s var(--ease-out-soft);
+}
+.animate-fade {
+  animation: fade-in 0.25s ease-out;
+}
+.animate-new {
+  animation: pulse-ring 1.4s ease-out 3;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: white;
+  }
+}
