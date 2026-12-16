@@ -387,6 +387,37 @@ try {
   await ana(`/api/tickets/${ht.id}`, { json: { action: "accept" } });
   cv = (await custView(H)).data.order;
   ok(cv.status === "ACCEPTED" && cv.accepted_at && cv.prep_minutes === 25, "kitchen taking its ticket also accepts the order (estimate starts)", cv);
+
+  // ─────────────────────────────────────────────────────────────────────────
+  section("13. Install / Add to Home Screen (needed for web push on iPhone and iPad)");
+  const raw = async (p) => { const res = await fetch(B + p); return { status: res.status, headers: res.headers, text: await res.text() }; };
+  const site = await raw("/manifest.webmanifest");
+  const sm = JSON.parse(site.text);
+  ok(site.status === 200 && sm.display === "standalone" && sm.start_url === "/" && sm.icons.some((i) => i.sizes === "512x512" && i.purpose === "maskable") && sm.icons.some((i) => i.sizes === "192x192"),
+    "site manifest: standalone, start /, 192 + 512 + maskable icons", sm);
+  for (const icon of ["/icons/icon-192.png", "/icons/icon-512.png", "/icons/maskable-512.png", "/icons/apple-touch-icon.png"]) {
+    const res = await fetch(B + icon);
+    const buf = Buffer.from(await res.arrayBuffer());
+    ok(res.status === 200 && res.headers.get("content-type") === "image/png" && buf.subarray(1, 4).toString() === "PNG", `${icon} is a PNG`);
+  }
+  const pageQ = `token=${encodeURIComponent(G.token)}&table=${T1.code}`;
+  const page = await raw(`/order/${G.orderId}?${pageQ}`);
+  const link = page.text.match(/<link rel="manifest" href="([^"]+)"/)?.[1]?.replace(/&amp;/g, "&");
+  ok(link === `/api/orders/${G.orderId}/manifest?${pageQ}`, "order page links its own manifest", link);
+  ok(/<link rel="apple-touch-icon" href="\/icons\/apple-touch-icon.png"/.test(page.text) && /apple-mobile-web-app-title" content="El Mercadito"/.test(page.text) && /name="mobile-web-app-capable" content="yes"/.test(page.text),
+    "Apple Home Screen tags: icon, title, web-app capable");
+  ok(/<meta name="referrer" content="no-referrer"/.test(page.text), "order page sends no referrer (its private link never leaks to other sites)");
+  const om = await raw(link);
+  const m = om.status === 200 ? JSON.parse(om.text) : {};
+  ok(om.status === 200 && m.start_url === `/order/${G.orderId}?${pageQ}` && m.id === `/order/${G.orderId}` && m.display === "standalone" && m.short_name === `Mercadito #${G.orderNumber}`,
+    "order manifest: the Home Screen icon reopens this order", m);
+  ok(/private/.test(om.headers.get("cache-control")) && /no-store/.test(om.headers.get("cache-control")) && om.headers.get("content-type") === "application/manifest+json", "order manifest is never stored by shared caches");
+  ok((await raw(`/api/orders/${G.orderId}/manifest?token=${encodeURIComponent(H.token)}`)).status === 404, "another order's token gets no manifest");
+  ok((await raw(`/api/orders/${G.orderId}/manifest`)).status === 404, "no token, no manifest");
+  const evil = await raw(`/api/orders/${G.orderId}/manifest?token=${encodeURIComponent(G.token)}&table=${encodeURIComponent("x\"><script>")}`);
+  ok(evil.status === 200 && !JSON.parse(evil.text).start_url.includes("script"), "unexpected table values never end up in the manifest");
+  const sw = await raw("/sw.js");
+  ok(sw.status === 200 && /javascript/.test(sw.headers.get("content-type")) && sw.text.includes("notificationclick") && sw.text.includes("location.origin"), "service worker served; notification clicks stay on this site");
 } catch (e) {
   fail++;
   console.log("  ✗ test crashed:", e.stack ?? e);

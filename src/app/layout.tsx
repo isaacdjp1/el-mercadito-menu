@@ -8,6 +8,13 @@ const jost = Jost({ variable: "--font-jost", subsets: ["latin"] });
 export const metadata: Metadata = {
   title: { default: "El Mercadito · Order", template: "%s · El Mercadito" },
   description: "Dine-in QR ordering for El Mercadito, Leamington, Ontario.",
+  applicationName: "El Mercadito",
+  // iPhone / iPad: "Add to Home Screen" opens as an app (needed for web push on iOS 16.4+).
+  appleWebApp: { capable: true, title: "El Mercadito", statusBarStyle: "default" },
+  icons: {
+    icon: [{ url: "/favicon.ico" }, { url: "/icons/icon-192.png", type: "image/png", sizes: "192x192" }],
+    apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180" }],
+  },
 };
 
 export const viewport: Viewport = {

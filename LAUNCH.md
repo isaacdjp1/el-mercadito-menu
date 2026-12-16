@@ -30,9 +30,9 @@ Demo data is reset to a clean state (6 accounts, 6 tables, menu, no orders, paym
 - [x] **Authentication → Sign In / Providers → "Allow new users to sign up" turned off** (verified after reload).
 - [x] Migration 8 `supabase/migrations/20261221000000_initial_setup.sql` applied (verified: 22 tables, all
   with RLS; `initial_setup` private to the server; primary-slot column and unique index; setup open).
-- [ ] Migration 9 `supabase/migrations/20261222000000_order_flow_push.sql` (order acceptance, cancel
-  reasons, refund review, preparation estimate, cash received, push subscriptions). Additive and re-runnable;
-  must be applied **before** the code that uses it is deployed.
+- [x] Migration 9 `supabase/migrations/20261222000000_order_flow_push.sql` applied 2026-12-16 before the
+  code that uses it was deployed (verified byte-for-byte; 8 order columns, `payments.received_cents`, 3 checks,
+  `push_subscriptions` / `push_config` with RLS and no browser access, default estimate 15 min; data intact).
 - [x] One-time setup code issued 2026-12-16, valid until 2026-12-30: only its hash is in the database; the
   code is in the owner's private file `.data/SETUP-CODE-el-mercadito-menu.txt` (delete it after the setup).
   Re-issue if needed: `npm run setup:code` (infrastructure).
@@ -112,3 +112,16 @@ Demo data is reset to a clean state (6 accounts, 6 tables, menu, no orders, paym
   upload and a flyer upload once on the real project.
 - Flyers that aren't 9:16 are accepted with a warning and shown whole (letterboxed), never cropped.
 - Staff-made products have no per-product tax; the global tax applies (as for every product).
+
+## Customer notifications — check on real phones
+
+Automated tests prove encryption, delivery, isolation and expiry against a local push service. Real
+delivery has **not** yet been confirmed on physical devices. Before relying on it:
+
+- [ ] Android (Chrome): place an order, tap ENABLE ORDER NOTIFICATIONS, allow; accept it on the Barista
+  screen, change the estimate, mark it ready → three notifications; tapping one opens the order.
+- [ ] iPhone (iOS 16.4+): open the order in Safari, Share → Add to Home Screen, open it from the Home Screen,
+  enable, then repeat the steps above.
+- [ ] Desktop Chrome or Edge: same as Android.
+- [ ] Turn notifications off on the card → no further notifications for that order.
+

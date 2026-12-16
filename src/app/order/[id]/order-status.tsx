@@ -5,6 +5,7 @@ import type { PaymentStatus, PayMethod, SelectedExtra, SelectedModifier, Station
 import { formatCents } from "@/lib/config";
 import { api, useNow } from "@/lib/client/hooks";
 import { etaOf, minutesLeft, readyClock } from "@/lib/eta";
+import { browserFacts, notifSupport } from "@/lib/notif-support";
 import type { Dict, Lang } from "@/lib/i18n";
 import { StatusPill, Wordmark } from "@/components/ui";
 import { LangSwitch } from "@/app/menu/customer-menu";
@@ -260,7 +261,34 @@ function Estimate({ o, status, now, lang, t }: { o: CustomerOrder["order"]; stat
   return null;
 }
 
-type NotifState = "checking" | "unsupported" | "ios" | "denied" | "off" | "on" | "working" | "failed";
+type NotifState = "checking" | "unsupported" | "ios-install" | "ios-old" | "denied" | "off" | "on" | "working" | "failed";
+
+// Android / desktop Chrome & Edge offer installation through this event. It can
+// fire before the card mounts, so it is captured as soon as this module loads.
+type InstallPrompt = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: "accepted" | "dismissed" }> };
+let installEvent: InstallPrompt | null = null;
+const installListeners = new Set<() => void>();
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    installEvent = e as InstallPrompt;
+    installListeners.forEach((f) => f());
+  });
+  window.addEventListener("appinstalled", () => {
+    installEvent = null;
+    installListeners.forEach((f) => f());
+  });
+}
+function useInstallPrompt() {
+  const [ev, setEv] = useState<InstallPrompt | null>(null);
+  useEffect(() => {
+    const f = () => setEv(installEvent);
+    f();
+    installListeners.add(f);
+    return () => void installListeners.delete(f);
+  }, []);
+  return ev;
+}
 
 function keyBytes(b64: string) {
   const pad = "=".repeat((4 - (b64.length % 4)) % 4);
@@ -276,17 +304,15 @@ function keyBytes(b64: string) {
 function OrderNotifications({ id, token, lang, t }: { id: string; token: string; lang: Lang; t: Dict }) {
   const N = t.notif;
   const [state, setState] = useState<NotifState>("checking");
+  const install = useInstallPrompt();
   const storeKey = `push:${id}`;
 
   useEffect(() => {
     let alive = true;
     (async () => {
-      const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+      const support = notifSupport(browserFacts());
       let next: NotifState;
-      if (!supported) {
-        const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
-        next = ios ? "ios" : "unsupported";
-      } else if (Notification.permission === "denied") next = "denied";
+      if (support !== "supported") next = support;
       else {
         const reg = await navigator.serviceWorker.getRegistration("/");
         const sub = await reg?.pushManager.getSubscription();
@@ -341,12 +367,28 @@ function OrderNotifications({ id, token, lang, t }: { id: string; token: string;
 
   if (state === "checking") return null;
   const note =
-    state === "unsupported" ? N.unsupported : state === "ios" ? N.iosHint : state === "denied" ? N.denied : state === "failed" ? N.failed : state === "on" ? N.on : null;
+    state === "unsupported" ? N.unsupported : state === "ios-old" ? N.iosOld : state === "denied" ? N.denied : state === "failed" ? N.failed : state === "on" ? N.on : null;
   return (
     <section className="card mt-4 p-5" data-testid="notif" data-state={state}>
       <p className="eyebrow">🔔 {N.title}</p>
       {(state === "off" || state === "working") && <p className="mt-2 text-sm text-ink-3">{N.explain}</p>}
       {note && <p className={`mt-2 text-sm ${state === "on" ? "font-semibold text-leaf" : "text-ink-3"}`}>{note}</p>}
+      {state === "ios-install" && (
+        <div className="mt-2 text-sm" data-testid="ios-install">
+          <p className="font-semibold">{N.iosTitle}</p>
+          <ol className="mt-2 grid gap-1.5 pl-5 text-ink-2 [list-style:decimal]">
+            <li>
+              {N.iosStep1}{" "}
+              <svg viewBox="0 0 24 24" className="inline size-4 -translate-y-px" fill="none" stroke="currentColor" strokeWidth="2" aria-label={N.iosShare}>
+                <path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M5 11v9h14v-9" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </li>
+            <li>{N.iosStep2}</li>
+            <li>{N.iosStep3}</li>
+          </ol>
+          <p className="mt-2 text-xs text-ink-3">{N.iosNote}</p>
+        </div>
+      )}
       {(state === "off" || state === "failed") && (
         <button className="btn-primary btn-xl mt-4 w-full" onClick={enable} data-testid="notif-enable">
           {N.enable}
@@ -356,6 +398,20 @@ function OrderNotifications({ id, token, lang, t }: { id: string; token: string;
       {state === "on" && (
         <button className="btn-ghost mt-3 w-full" onClick={disable} data-testid="notif-disable">
           {N.disable}
+        </button>
+      )}
+      {install && (
+        <button
+          className="btn-ghost mt-3 w-full"
+          data-testid="install-app"
+          onClick={async () => {
+            await install.prompt();
+            await install.userChoice.catch(() => null);
+            installEvent = null;
+            installListeners.forEach((f) => f());
+          }}
+        >
+          📲 {N.install}
         </button>
       )}
     </section>

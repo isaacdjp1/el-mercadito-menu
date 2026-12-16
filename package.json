@@ -11,7 +11,7 @@
     "seed:supabase": "tsx --env-file=.env.local scripts/seed-supabase.ts",
     "demo:reset": "rm -f .data/demo-db.json && echo 'Demo data will be re-seeded on next request (restart the dev server).'",
     "test:e2e": "tsx tests/e2e/payments-menu-analytics.mjs && node tests/e2e/station-workflow.mjs && node tests/e2e/accounts.mjs && node tests/e2e/final-features.mjs && node tests/e2e/menu-promotions.mjs && node tests/e2e/order-flow.mjs",
-    "test:unit": "tsx tests/unit/notify-mp3.mjs && tsx tests/unit/promotions.mjs && tsx tests/unit/setup-code.mjs && tsx tests/unit/eta.mjs",
+    "test:unit": "tsx tests/unit/notify-mp3.mjs && tsx tests/unit/promotions.mjs && tsx tests/unit/setup-code.mjs && tsx tests/unit/eta.mjs && tsx tests/unit/notif-support.mjs",
     "test:db": "node tests/db/migrations.mjs supabase/migrations/20261215000000_init.sql supabase/migrations/20261216000000_payments_extras_analytics.sql supabase/migrations/20261217000000_cashier_role.sql supabase/migrations/20261217000100_staff_accounts_attribution.sql supabase/migrations/20261218000000_barista_payments_language_time_sounds.sql supabase/migrations/20261219000000_menu_availability_promotions.sql supabase/migrations/20261220000000_api_grants.sql supabase/migrations/20261221000000_initial_setup.sql supabase/migrations/20261222000000_order_flow_push.sql",
     "setup:code": "tsx --env-file-if-exists=.env.local scripts/setup-code.ts",
     "test:setup": "node tests/e2e/initial-setup.mjs",
