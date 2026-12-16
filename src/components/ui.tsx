@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { Status } from "@/lib/types";
 
 const STATUS_STYLE: Record<Status, string> = {
@@ -71,26 +72,33 @@ export function Modal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
-  if (!open) return null;
-  return (
-    <div className="animate-fade fixed inset-0 z-50 flex items-end justify-center bg-ink/40 backdrop-blur-[2px] sm:items-center sm:p-6" onClick={onClose}>
+  if (!open || typeof document === "undefined") return null;
+  // Rendered into <body>: a parent's colours, transforms or overflow can never restyle or clip it.
+  return createPortal(
+    // Never wider than the screen (12 px margins), centred, scrolls inside, clear of notches / home bar.
+    <div
+      className="animate-fade fixed inset-0 z-50 flex items-end justify-center overflow-hidden bg-ink/40 px-3 pt-[max(12px,env(safe-area-inset-top))] pb-[max(12px,env(safe-area-inset-bottom))] backdrop-blur-[2px] sm:items-center sm:p-6"
+      onClick={onClose}
+    >
       <div
         role="dialog"
         aria-modal="true"
-        className={`animate-sheet max-h-[92vh] w-full overflow-y-auto rounded-t-3xl bg-snow shadow-2xl sm:rounded-3xl ${wide ? "sm:max-w-3xl" : "sm:max-w-lg"}`}
+        aria-label={typeof title === "string" ? title : undefined}
+        className={`animate-sheet max-h-full w-full max-w-[calc(100vw-24px)] overflow-x-hidden overflow-y-auto overscroll-contain rounded-3xl bg-snow text-ink shadow-2xl sm:max-h-[92vh] ${wide ? "sm:max-w-3xl" : "sm:max-w-lg"}`}
         onClick={(e) => e.stopPropagation()}
       >
         {title !== undefined && (
-          <div className="sticky top-0 z-10 flex items-center justify-between border-b border-line bg-snow/95 px-6 py-4 backdrop-blur">
-            <h2 className="font-display text-xl font-medium">{title}</h2>
-            <button onClick={onClose} className="grid size-9 place-items-center rounded-full hover:bg-paper" aria-label="Close">
+          <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-line bg-snow/95 px-5 py-4 backdrop-blur sm:px-6">
+            <h2 className="min-w-0 font-display text-xl font-medium break-words">{title}</h2>
+            <button onClick={onClose} className="grid size-10 shrink-0 place-items-center rounded-full hover:bg-paper" aria-label="Close">
               ✕
             </button>
           </div>
         )}
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

@@ -61,7 +61,11 @@ const ERR: Record<"EMPTY" | "TOO_LARGE" | "NOT_MP3" | "TOO_LONG", [number, strin
   TOO_LONG: [400, "The sound is longer than 5 seconds", "SOUND_TOO_LONG"],
 };
 
-export async function uploadSound(actor: StaffSession, file: File) {
+/**
+ * Shared upload checks (restaurant default and personal sounds): .mp3 name and
+ * type, ≤ 3 MB, real MPEG audio frames (not a renamed file), ≤ 5 seconds.
+ */
+export async function checkMp3Upload(file: File) {
   const name = (file.name || "sound.mp3").slice(0, 120);
   if (!/\.mp3$/i.test(name) || (file.type && !["audio/mpeg", "audio/mp3", "audio/mpeg3", "audio/x-mpeg-3"].includes(file.type)))
     throw new HttpError(...ERR.NOT_MP3);
@@ -69,6 +73,12 @@ export async function uploadSound(actor: StaffSession, file: File) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   const check = inspectMp3(bytes);
   if (!check.ok) throw new HttpError(...ERR[check.code]);
+  return { bytes, durationSec: check.durationSec, name: name.replace(/[^\p{L}\p{N} ._()-]/gu, "_") };
+}
+
+export async function uploadSound(actor: StaffSession, file: File) {
+  const { bytes, durationSec, name } = await checkMp3Upload(file);
+  const check = { durationSec };
 
   const path = `sounds/${randomUUID()}.mp3`;
   let url: string;
@@ -89,7 +99,7 @@ export async function uploadSound(actor: StaffSession, file: File) {
   const sound: NotificationSound = {
     url,
     path,
-    name: name.replace(/[^\p{L}\p{N} ._()-]/gu, "_"),
+    name,
     bytes: bytes.length,
     duration_ms: Math.round(check.durationSec * 1000),
     uploaded_at: new Date().toISOString(),

@@ -15,7 +15,7 @@ import { takesPayments } from "@/lib/types";
  * Use Supabase (see README) for anything real or multi-instance.
  */
 
-const CURRENT_VERSION = 7;
+const CURRENT_VERSION = 8;
 
 interface DemoState {
   version: number;
@@ -105,6 +105,7 @@ function freshState(): DemoState {
       initial_setup: [setupRow(SEED_DEMO_STAFF)],
       push_subscriptions: [],
       push_config: [],
+      employee_sound_settings: [],
     },
     credentials: [],
   };
@@ -307,6 +308,7 @@ function upgrade(state: DemoState): boolean {
     if (!t.app_settings.some((x) => x.key === "default_prep_minutes"))
       t.app_settings.push({ key: "default_prep_minutes", value: 15, updated_at: new Date().toISOString(), updated_by: null });
   }
+  if (state.version < 8) t.employee_sound_settings ??= [];
   state.version = CURRENT_VERSION;
   return true;
 }

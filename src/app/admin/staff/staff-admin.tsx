@@ -181,12 +181,12 @@ export function StaffAdmin({ realtime, meId }: { realtime: RealtimeConfig; meId:
       </div>
 
       {/* Phones: cards. Tablets and up: table. */}
-      <ul className="grid gap-3 md:hidden">
+      <ul className="grid gap-3 md:hidden [&>*]:min-w-0">
         {shown.map((r) => (
           <li key={r.id} className={`card p-4 ${!r.active ? "opacity-60" : ""}`}>
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
-                <Link href={`/admin/staff/${r.id}`} className="font-semibold hover:text-leaf">
+                <Link href={`/admin/staff/${r.id}`} className="font-semibold break-words hover:text-leaf">
                   {r.full_name}
                 </Link>
                 <p className="truncate text-xs text-ink-3">{ident(r)}</p>

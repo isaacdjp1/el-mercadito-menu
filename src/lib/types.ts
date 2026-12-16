@@ -443,6 +443,18 @@ export interface Payment {
   received_cents?: number | null;
 }
 
+/** One employee's own notification sound and volume (server only). */
+export interface EmployeeSoundSettings {
+  employee_id: string;
+  sound_path: string | null;
+  sound_name: string | null;
+  sound_bytes: number | null;
+  sound_duration_ms: number | null;
+  volume_pct: number;
+  muted: boolean;
+  updated_at: string;
+}
+
 export interface AppSetting {
   key: string;
   value: unknown;
@@ -474,6 +486,7 @@ export interface TableRow {
   initial_setup: InitialSetup;
   push_subscriptions: PushSubscriptionRow;
   push_config: PushConfig;
+  employee_sound_settings: EmployeeSoundSettings;
 }
 export type TableName = keyof TableRow;
 

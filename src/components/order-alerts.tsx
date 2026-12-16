@@ -4,7 +4,9 @@ import type { RealtimeConfig } from "@/lib/server/env";
 import type { Station, TicketView } from "@/lib/types";
 import { diffTickets, type NotifyEvent, type SeenMap } from "@/lib/notify-diff";
 import { api, useLive } from "@/lib/client/hooks";
-import { playAlert, setPrefs, unlockAudio, useSoundState } from "@/lib/client/sound";
+import { getPrefs, playAlert, setPrefs, setSoundOwner, unlockAudio, useSoundState } from "@/lib/client/sound";
+import type { MySoundView } from "@/lib/server/my-sound";
+import { MySoundPanel } from "./my-sound";
 import { useStaffLang } from "@/lib/client/use-lang";
 
 export interface AlertToast extends NotifyEvent {
@@ -36,18 +38,35 @@ export function useOrderAlerts(station: Station, staffId: string, realtime: Real
   const own = useRef(new Map<string, number>());
   const titleBase = useRef<string | null>(null);
 
+  const [mySound, setMySound] = useState<MySoundView | null>(null);
+  /** Personal sound → restaurant default → built-in chime; volume/mute from the account. */
+  const applyMySound = useCallback((v: MySoundView) => {
+    setMySound(v);
+    soundUrlRef.current = v.sound?.url ?? v.restaurant?.url ?? null;
+    setSoundUrl(soundUrlRef.current);
+    const local = getPrefs();
+    const volume = v.volume_pct / 100;
+    if (local.volume !== volume || local.muted !== v.muted) setPrefs({ volume, muted: v.muted });
+  }, []);
   const loadSound = useCallback(async () => {
     try {
-      const r = await api<{ sound: { url: string } | null }>("/api/sound");
-      soundUrlRef.current = r.sound?.url ?? null;
-      setSoundUrl(soundUrlRef.current);
+      applyMySound(await api<MySoundView>("/api/me/sound"));
     } catch {}
-  }, []);
+  }, [applyMySound]);
   useEffect(() => {
+    setSoundOwner(staffId);
+    // Loads from the server; state is only set once the response arrives.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     loadSound();
-  }, [loadSound]);
-  // The Boss replacing the sound reaches open screens without a reload.
+  }, [loadSound, staffId]);
+  // The Boss replacing the restaurant default reaches open screens without a reload;
+  // the employee's own changes on another device arrive when this screen comes back into view.
   useLive(realtime, ["app_settings"], loadSound, { pollMs: 300_000 });
+  useEffect(() => {
+    const onVis = () => !document.hidden && loadSound();
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [loadSound]);
 
   // Any tap anywhere on the board unlocks audio for the session.
   useEffect(() => {
@@ -122,70 +141,67 @@ export function useOrderAlerts(station: Station, staffId: string, realtime: Real
     return () => clearTimeout(id);
   }, [toasts]);
 
-  return { process, markOwn, toasts, dismiss, fresh, blocked, soundUrl };
+  return { process, markOwn, toasts, dismiss, fresh, blocked, soundUrl, mySound, applyMySound };
 }
 
-/** Header control: turn on sounds, per-device volume / mute, test. */
-export function SoundControl({ soundUrl, blocked }: { soundUrl: string | null; blocked: boolean }) {
+/**
+ * Header control: one tap turns sounds on (browsers require it); afterwards it
+ * opens "My notification sound". `compact` = icon-sized for phones.
+ */
+export function SoundControl({
+  soundUrl,
+  blocked,
+  mySound,
+  onSaved,
+  compact,
+}: {
+  soundUrl: string | null;
+  blocked: boolean;
+  mySound: MySoundView | null;
+  onSaved: (v: MySoundView) => void;
+  compact?: boolean;
+}) {
   const { s } = useStaffLang();
   const N = s.notify;
-  const { volume, muted, unlocked } = useSoundState();
+  const { muted, unlocked } = useSoundState();
   const [open, setOpen] = useState(false);
   const needsTap = !muted && (!unlocked || blocked);
 
-  if (needsTap)
-    return (
-      <button
-        data-testid="sound-enable"
-        onClick={async () => {
-          if (await unlockAudio()) await playAlert("new", soundUrl, { force: true });
-        }}
-        className="animate-pulse rounded-full bg-amber-400 px-3.5 py-2 text-sm font-semibold whitespace-nowrap text-ink"
-        title={N.enableHint}
-      >
-        {N.enable}
-      </button>
-    );
-
   return (
-    <div className="relative">
-      <button
-        data-testid="sound-menu"
-        onClick={() => setOpen(!open)}
-        aria-expanded={open}
-        className={`rounded-full px-3.5 py-2 text-sm font-semibold whitespace-nowrap ${muted ? "bg-snow/10 text-snow/70" : "bg-leaf text-white"}`}
-      >
-        {muted ? `🔕 ${N.muted}` : `🔔 ${N.on}`}
-      </button>
-      {open && (
-        <div className="absolute right-0 z-30 mt-2 w-72 rounded-2xl bg-white p-4 text-ink shadow-2xl ring-1 ring-line">
-          <p className="text-sm font-semibold">{N.settings}</p>
-          <label className="mt-3 block text-xs font-semibold text-ink-3">
-            {N.volume} · {Math.round(volume * 100)}%
-            <input
-              data-testid="sound-volume"
-              type="range"
-              min={0}
-              max={100}
-              step={5}
-              value={Math.round(volume * 100)}
-              onChange={(e) => setPrefs({ volume: Number(e.target.value) / 100 })}
-              className="mt-1 w-full accent-[var(--color-leaf)]"
-            />
-          </label>
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            <button data-testid="sound-test" className="btn-ghost justify-center text-sm" onClick={() => unlockAudio().then(() => playAlert("new", soundUrl, { force: true }))}>
-              ▶ {N.test}
-            </button>
-            <button data-testid="sound-mute" className="btn-ghost justify-center text-sm" onClick={() => setPrefs({ muted: !muted })}>
-              {muted ? N.unmute : N.mute}
-            </button>
-          </div>
-          <p className="mt-3 text-xs text-ink-3">{N.deviceOnly}</p>
-          <p className="mt-1 text-xs text-ink-4">{N.closedNote}</p>
-        </div>
+    <>
+      {needsTap ? (
+        <button
+          data-testid="sound-enable"
+          onClick={async () => {
+            if (await unlockAudio()) await playAlert("new", soundUrl, { force: true });
+          }}
+          className={`min-h-10 animate-pulse rounded-full bg-amber-400 py-2 text-sm font-semibold whitespace-nowrap text-ink ${compact ? "min-w-10 px-3" : "px-3.5"}`}
+          title={N.enableHint}
+          aria-label={N.enable.replace(/^🔔\s*/, "")}
+        >
+          {compact ? (
+            <>
+              🔔<span className="hidden min-[400px]:inline"> {N.enableShort.replace(/^🔔\s*/, "")}</span>
+            </>
+          ) : (
+            N.enable
+          )}
+        </button>
+      ) : (
+        <button
+          data-testid="sound-menu"
+          onClick={() => setOpen(true)}
+          aria-haspopup="dialog"
+          aria-label={s.mySound.title}
+          title={s.mySound.title}
+          className={`min-h-10 min-w-10 rounded-full py-2 text-sm font-semibold whitespace-nowrap ${compact ? "px-3" : "px-3.5"} ${muted ? "bg-snow/10 text-snow/70" : "bg-leaf text-white"}`}
+        >
+          {muted ? "🔕" : "🔔"}
+          {!compact && <span className="ml-1">{muted ? N.muted : N.on}</span>}
+        </button>
       )}
-    </div>
+      {open && <MySoundPanel view={mySound} effectiveUrl={soundUrl} onClose={() => setOpen(false)} onSaved={onSaved} />}
+    </>
   );
 }
 

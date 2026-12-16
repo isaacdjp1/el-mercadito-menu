@@ -55,7 +55,7 @@ export function Overview({ realtime }: { realtime: RealtimeConfig }) {
         title="Today at El Mercadito"
       />
 
-      <div className="grid grid-cols-2 gap-4 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-6 [&>*]:min-w-0">
         <Kpi
           label="Collected today"
           value={formatCents(d.collectedCents)}
@@ -69,9 +69,9 @@ export function Overview({ realtime }: { realtime: RealtimeConfig }) {
         <Kpi label="Active tables" value={`${d.tables.withOrders}/${d.tables.active}`} sub="with open orders" />
       </div>
 
-      <div className="mt-6 grid gap-6 xl:grid-cols-3">
-        <section className="card p-6 xl:col-span-2">
-          <div className="flex items-center justify-between">
+      <div className="mt-6 grid gap-6 xl:grid-cols-3 [&>*]:min-w-0">
+        <section className="card p-4 sm:p-6 xl:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-x-3">
             <h2 className="font-display text-xl font-medium">Live orders</h2>
             <Link href="/admin/orders?status=ACTIVE" className="text-sm font-semibold text-leaf">
               View all →
@@ -83,11 +83,11 @@ export function Overview({ realtime }: { realtime: RealtimeConfig }) {
             <ul className="mt-4 divide-y divide-line">
               {d.liveOrders.map((o) => (
                 <li key={o.id}>
-                  <Link href={`/admin/orders/${o.id}`} className="flex items-center gap-4 py-3 hover:bg-paper/50">
-                    <span className="w-16 font-display text-2xl font-medium tabular-nums">#{o.order_number}</span>
-                    <span className="flex-1 font-medium">{o.table_name}</span>
-                    <span className="text-sm text-ink-3 tabular-nums">{elapsed(o.created_at, now)}</span>
-                    <span className="w-20 text-right text-sm font-semibold tabular-nums">{formatCents(o.total_cents)}</span>
+                  <Link href={`/admin/orders/${o.id}`} className="flex items-center gap-2 py-3 hover:bg-paper/50 sm:gap-4">
+                    <span className="w-14 shrink-0 font-display text-xl font-medium tabular-nums sm:w-16 sm:text-2xl">#{o.order_number}</span>
+                    <span className="min-w-0 flex-1 truncate font-medium">{o.table_name}</span>
+                    <span className="hidden shrink-0 text-sm whitespace-nowrap text-ink-3 tabular-nums min-[420px]:inline">{elapsed(o.created_at, now)}</span>
+                    <span className="w-[4.5rem] shrink-0 text-right text-sm font-semibold whitespace-nowrap tabular-nums sm:w-20">{formatCents(o.total_cents)}</span>
                     <StatusPill status={o.status} />
                   </Link>
                 </li>
@@ -96,9 +96,9 @@ export function Overview({ realtime }: { realtime: RealtimeConfig }) {
           )}
         </section>
 
-        <section className="card p-6">
+        <section className="card p-4 sm:p-6">
           <h2 className="font-display text-xl font-medium">Sales by hour</h2>
-          <div className="mt-6 flex h-40 items-end gap-1.5">
+          <div className="mt-6 flex h-40 items-end gap-0.5 sm:gap-1.5">
             {hours.map((h) => {
               const v = d.hourly[h] ?? 0;
               return (
@@ -111,9 +111,9 @@ export function Overview({ realtime }: { realtime: RealtimeConfig }) {
               );
             })}
           </div>
-          <div className="mt-1.5 flex gap-1.5 text-center text-[0.6rem] text-ink-4">
+          <div className="mt-1.5 flex gap-0.5 text-center text-[0.6rem] text-ink-4 sm:gap-1.5">
             {hours.map((h) => (
-              <span key={h} className="flex-1">
+              <span key={h} className="min-w-0 flex-1">
                 {h > 12 ? h - 12 : h}
               </span>
             ))}
@@ -121,11 +121,11 @@ export function Overview({ realtime }: { realtime: RealtimeConfig }) {
         </section>
       </div>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2 xl:grid-cols-3">
+      <div className="mt-6 grid gap-6 lg:grid-cols-2 xl:grid-cols-3 [&>*]:min-w-0">
         <StationCard title="🍳 Kitchen activity" s={d.kitchen} href="/kitchen" />
         <StationCard title="☕ Barista activity" s={d.barista} href="/barista" />
-        <section className="card p-6">
-          <div className="flex items-center justify-between">
+        <section className="card p-4 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-x-3">
             <h2 className="font-display text-xl font-medium">Employee activity</h2>
             <Link href="/admin/staff" className="text-sm font-semibold text-leaf">
               Staff →
@@ -137,26 +137,26 @@ export function Overview({ realtime }: { realtime: RealtimeConfig }) {
               .map((s) => (
                 <li key={s.id} className="flex items-center gap-3 text-sm">
                   <span className={`size-2 rounded-full ${s.on_shift ? "bg-leaf" : "bg-crema"}`} title={s.on_shift ? "On shift" : "Off shift"} />
-                  <span className="flex-1 font-medium">{s.full_name}</span>
+                  <span className="min-w-0 flex-1 truncate font-medium">{s.full_name}</span>
                   <span className="text-[0.65rem] font-bold tracking-wider text-ink-4 uppercase">{s.role}</span>
-                  <span className="w-20 text-right text-ink-3 tabular-nums">{s.actions} actions</span>
+                  <span className="shrink-0 text-right whitespace-nowrap text-ink-3 tabular-nums sm:w-20">{s.actions} actions</span>
                 </li>
               ))}
           </ul>
         </section>
       </div>
 
-      <section className="card mt-6 p-6">
+      <section className="card mt-6 p-4 sm:p-6">
         <h2 className="font-display text-xl font-medium">Recent activity</h2>
         <ul className="mt-4 divide-y divide-line text-sm">
           {d.recentActivity.length === 0 && <li className="py-6 text-center text-ink-3">Nothing yet today.</li>}
           {d.recentActivity.map((a) => (
-            <li key={a.id} className="flex items-center gap-4 py-2.5">
-              <span className="w-16 text-ink-4 tabular-nums">{clock(a.created_at)}</span>
-              <Link href={`/admin/orders/${a.order_id}`} className="w-14 font-semibold tabular-nums hover:text-leaf">
+            <li key={a.id} className="flex items-start gap-2 py-2.5 sm:items-center sm:gap-4">
+              <span className="w-16 shrink-0 text-ink-4 tabular-nums">{clock(a.created_at)}</span>
+              <Link href={`/admin/orders/${a.order_id}`} className="w-12 shrink-0 font-semibold tabular-nums hover:text-leaf sm:w-14">
                 #{a.order_number}
               </Link>
-              <span className="flex-1">
+              <span className="min-w-0 flex-1 break-words">
                 <b>{a.employee_name}</b> · {a.action.replaceAll("_", " ").toLowerCase()}
                 {a.details && <span className="text-ink-3"> — {a.details}</span>}
               </span>
@@ -170,9 +170,9 @@ export function Overview({ realtime }: { realtime: RealtimeConfig }) {
 
 function Kpi({ label, value, sub, accent }: { label: string; value: string | number; sub: string; accent?: boolean }) {
   return (
-    <div className={`rounded-2xl p-5 ${accent ? "bg-ink text-snow" : "card"}`}>
+    <div className={`rounded-2xl p-4 sm:p-5 ${accent ? "bg-ink text-snow" : "card"}`}>
       <p className={`text-xs font-semibold tracking-wide uppercase ${accent ? "text-snow/60" : "text-ink-3"}`}>{label}</p>
-      <p className="mt-2 font-display text-3xl font-medium tabular-nums">{value}</p>
+      <p className="mt-2 font-display text-2xl font-medium break-words tabular-nums sm:text-3xl">{value}</p>
       <p className={`mt-1 text-xs ${accent ? "text-snow/50" : "text-ink-4"}`}>{sub}</p>
     </div>
   );
@@ -181,8 +181,8 @@ function Kpi({ label, value, sub, accent }: { label: string; value: string | num
 function StationCard({ title, s, href }: { title: string; s: StationStats; href: string }) {
   const rows: Status[] = ["NEW", "ACCEPTED", "PREPARING", "READY", "COMPLETED"];
   return (
-    <section className="card p-6">
-      <div className="flex items-center justify-between">
+    <section className="card p-4 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-x-3">
         <h2 className="font-display text-xl font-medium">{title}</h2>
         <Link href={href} className="text-sm font-semibold text-leaf">
           Open board ↗
@@ -191,9 +191,9 @@ function StationCard({ title, s, href }: { title: string; s: StationStats; href:
       <p className="mt-1 text-sm text-ink-3">
         {s.total} tickets today{s.avgReadyMinutes !== null && ` · avg ${s.avgReadyMinutes} min to ready`}
       </p>
-      <div className="mt-4 grid grid-cols-5 gap-2 text-center">
+      <div className="mt-4 grid grid-cols-5 gap-1 text-center sm:gap-2">
         {rows.map((r) => (
-          <div key={r} className="rounded-xl bg-paper py-3">
+          <div key={r} className="min-w-0 rounded-xl bg-paper py-3">
             <p className="font-display text-2xl font-medium tabular-nums">{s.byStatus[r] ?? 0}</p>
             <p className="mt-0.5 text-[0.55rem] font-bold tracking-wider text-ink-3 uppercase">{r === "COMPLETED" ? "Done" : r === "PREPARING" ? "Prep" : r}</p>
           </div>

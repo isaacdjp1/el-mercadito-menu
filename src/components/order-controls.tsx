@@ -25,7 +25,7 @@ export function PayBadge({ status, method, big }: { status: PaymentStatus; metho
     <span
       data-testid="pay-badge"
       data-pay={paid ? `PAID_${method}` : status}
-      className={`inline-flex items-center gap-1 rounded-full font-extrabold tracking-wide uppercase ${big ? "px-3 py-1 text-sm" : "px-2 py-0.5 text-xs"} ${
+      className={`inline-flex items-center gap-1 rounded-full font-extrabold tracking-wide whitespace-nowrap uppercase ${big ? "px-3 py-1 text-sm" : "px-2 py-0.5 text-xs"} ${
         paid ? "bg-leaf text-white" : status === "REFUNDED" ? "bg-st-cancel-bg text-st-cancel" : "bg-amber-100 text-amber-900 ring-1 ring-amber-300"
       }`}
     >
@@ -165,7 +165,7 @@ export function CounterView({ data, staff, reload, toast }: { data: CounterData 
   };
 
   return (
-    <main className="grid gap-5 p-5 md:grid-cols-2 2xl:grid-cols-3" data-testid="counter-view">
+    <main className="grid gap-5 p-3 sm:p-5 md:grid-cols-2 2xl:grid-cols-3" data-testid="counter-view">
       {groups.length === 0 && <p className="rounded-2xl border-2 border-dashed border-line py-12 text-center text-sm text-ink-4 md:col-span-2">{F.noOpen}</p>}
       {groups.map(([tableId, g]) => (
         <section key={tableId} className="rounded-2xl bg-white p-4 shadow-[0_1px_2px_rgba(18,18,17,.05),0_8px_24px_rgba(18,18,17,.06)]" data-testid="table-group" data-table={g.label}>

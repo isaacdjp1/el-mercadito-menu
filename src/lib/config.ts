@@ -19,3 +19,9 @@ export function formatCents(cents: number, lang: "en" | "es" = "en") {
     currency: "CAD",
   }).format(cents / 100);
 }
+
+/** El Mercadito's official social profiles (shown in the customer menu header). */
+export const SOCIAL_LINKS = {
+  instagram: "https://www.instagram.com/elmercadito.cafe?bqrl=dnFwazc0OXNpMWhx",
+  facebook: "https://www.facebook.com/share/1FHsCFzGbU/",
+} as const;

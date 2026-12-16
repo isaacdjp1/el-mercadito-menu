@@ -86,9 +86,9 @@ export function ProductsAdmin() {
         }
       />
 
-      <div className="mb-6 flex gap-1 rounded-full bg-white p-1 ring-1 ring-line sm:w-fit">
+      <div className="no-scrollbar mb-6 flex max-w-full gap-1 overflow-x-auto rounded-full bg-white p-1 ring-1 ring-line sm:w-fit">
         {(["products", "categories", "modifiers", "archived"] as Tab[]).map((t) => (
-          <button key={t} onClick={() => setTab(t)} className={`flex-1 rounded-full px-4 py-2 text-sm font-semibold whitespace-nowrap ${tab === t ? "bg-ink text-snow" : "text-ink-3"}`}>
+          <button key={t} onClick={() => setTab(t)} className={`flex-1 shrink-0 rounded-full px-3.5 py-2 text-sm font-semibold whitespace-nowrap sm:px-4 ${tab === t ? "bg-ink text-snow" : "text-ink-3"}`}>
             {s.products.tabs[t]}
             {t === "archived" && archived.length > 0 && <span className="ml-1 tabular-nums opacity-60">({archived.length})</span>}
           </button>

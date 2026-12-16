@@ -33,6 +33,10 @@ Demo data is reset to a clean state (6 accounts, 6 tables, menu, no orders, paym
 - [x] Migration 9 `supabase/migrations/20261222000000_order_flow_push.sql` applied 2026-12-16 before the
   code that uses it was deployed (verified byte-for-byte; 8 order columns, `payments.received_cents`, 3 checks,
   `push_subscriptions` / `push_config` with RLS and no browser access, default estimate 15 min; data intact).
+- [x] Migration 10 `supabase/migrations/20261223000000_personal_sounds.sql` applied 2026-12-16 before the
+  code that uses it was deployed (verified byte-for-byte; `employee_sound_settings` with RLS, 8 columns,
+  6 checks, no browser privileges; private bucket `staff-sounds`, 3 MB, MP3 only; every table still has RLS;
+  data intact: 6 orders, 0 payments, 4 employees, 38 products, 41 activity rows).
 - [x] One-time setup code issued 2026-12-16, valid until 2026-12-30: only its hash is in the database; the
   code is in the owner's private file `.data/SETUP-CODE-el-mercadito-menu.txt` (delete it after the setup).
   Re-issue if needed: `npm run setup:code` (infrastructure).

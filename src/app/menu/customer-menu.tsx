@@ -7,6 +7,7 @@ import { formatCents } from "@/lib/config";
 import { computeTotals } from "@/lib/pricing";
 import { api, useLive } from "@/lib/client/hooks";
 import { Modal, Spinner, Wordmark } from "@/components/ui";
+import { SocialLinks } from "@/components/social-links";
 import { useLang } from "@/lib/client/use-lang";
 
 type Product = MenuData["categories"][number]["products"][number];
@@ -244,10 +245,12 @@ export function CustomerMenu({
   return (
     <div className="min-h-dvh pb-32">
       <header className="sticky top-0 z-30 border-b border-line bg-snow/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-3xl items-center justify-between px-5 py-3">
-          <Wordmark className="text-lg" />
-          <div className="flex items-center gap-2">
-            <span className="rounded-full bg-ink px-3 py-1 text-xs font-semibold text-snow">
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-2 gap-y-2 px-4 py-3 sm:px-5">
+          <Wordmark className="mr-auto shrink-0 text-lg whitespace-nowrap" />
+          <SocialLinks lang={lang} />
+          {/* Below 400 px the table and language move to their own row so nothing is squeezed. */}
+          <div className="flex min-w-0 basis-full items-center justify-between gap-2 min-[400px]:basis-auto min-[400px]:justify-end">
+            <span className="min-w-0 truncate rounded-full bg-ink px-3 py-1 text-xs font-semibold text-snow">
               {t.table} {tableNumber}
               {tableName !== `Table ${tableNumber}` && <span className="font-normal opacity-70"> · {tableName}</span>}
             </span>

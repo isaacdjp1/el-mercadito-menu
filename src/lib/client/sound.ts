@@ -11,16 +11,29 @@ import { useSyncExternalStore } from "react";
  * - Browsers block audio until the person interacts with the page once. Any
  *   tap on the screen unlocks it; until then the board shows a clear
  *   "Turn on order sounds" button.
- * - Volume and mute are per device (localStorage), never the global setting.
+ * - Volume, mute and the personal MP3 belong to the signed-in employee and are
+ *   saved on the server (/api/me/sound), so they follow them to every device.
+ *   localStorage only caches them per employee for an instant start.
  */
 
-const PREFS_KEY = "em_sound_prefs";
+let PREFS_KEY = "em_sound_prefs";
+/** Cache volume / mute under the signed-in employee (two people on one tablet never share them). */
+export function setSoundOwner(staffId: string) {
+  const key = `em_sound_prefs:${staffId}`;
+  if (key === PREFS_KEY) return;
+  PREFS_KEY = key;
+  prefsRaw = null;
+  prefsCache = null;
+  notify();
+}
 export interface SoundPrefs {
   volume: number; // 0..1
   muted: boolean;
 }
 const DEFAULT_PREFS: SoundPrefs = { volume: 0.8, muted: false };
 
+let prefsCache: SoundPrefs | null = null;
+let prefsRaw: string | null = null;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((f) => f());
 const subscribe = (l: () => void) => {
@@ -30,8 +43,7 @@ const subscribe = (l: () => void) => {
   };
 };
 
-let prefsCache: SoundPrefs | null = null;
-let prefsRaw: string | null = null;
+
 export function getPrefs(): SoundPrefs {
   if (typeof window === "undefined") return DEFAULT_PREFS;
   const raw = localStorage.getItem(PREFS_KEY);
@@ -117,6 +129,11 @@ function updateTone(volume: number) {
 }
 
 let current: HTMLAudioElement | null = null;
+/** Plays any MP3 URL (e.g. a file chosen for preview) at the employee's volume. */
+export async function previewUrl(url: string) {
+  await unlockAudio();
+  return playUrl(url, getPrefs().volume);
+}
 async function playUrl(url: string, volume: number) {
   current?.pause();
   const a = new Audio(url);

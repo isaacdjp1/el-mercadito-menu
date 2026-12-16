@@ -6,6 +6,8 @@ import type { RealtimeConfig } from "@/lib/server/env";
 import { api, clock, elapsed, useLive, useNow } from "@/lib/client/hooks";
 import { AlertToasts, SoundControl, useOrderAlerts } from "@/components/order-alerts";
 import { ClockControl } from "@/components/clock-control";
+import { StaffMenu } from "@/components/staff-menu";
+import { MySoundPanel } from "@/components/my-sound";
 import { STATUS_BORDER, StatusPill, Wordmark } from "@/components/ui";
 import { useStaffLang } from "@/lib/client/use-lang";
 import { LangSwitch } from "@/app/menu/customer-menu";
@@ -44,6 +46,8 @@ export function StationBoard({
   const now = useNow(10000);
   const isBar = station === "BARISTA";
   const [view, setView] = useState<"tickets" | "orders">("tickets");
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [soundOpen, setSoundOpen] = useState(false);
   const [counter, setCounter] = useState<CounterData | null>(null);
   const [paying, setPaying] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState<string | null>(null);
@@ -117,52 +121,76 @@ export function StationBoard({
 
   return (
     <div className={`min-h-dvh ${isBar ? "bg-[#f4f1ea]" : "bg-paper"}`}>
-      <header className="sticky top-0 z-20 border-b border-line bg-ink text-snow">
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 px-5 py-3">
-          <div className="flex items-center gap-4">
-            <Wordmark className="text-lg" />
-            <span className="rounded-full bg-snow/10 px-3 py-1 text-sm font-semibold tracking-wide uppercase">
-              {isBar ? B.badgeBarista : B.badgeKitchen}
+      <header className="sticky top-0 z-20 border-b border-line bg-ink pt-[env(safe-area-inset-top)] text-snow">
+        <div className="flex flex-col gap-2.5 px-3 py-2.5 sm:px-5 lg:flex-row lg:flex-wrap lg:items-center lg:gap-x-6 lg:gap-y-3 lg:py-3">
+          {/* Brand, station, live — plus sound and the employee menu on phones */}
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-4">
+            <Wordmark className="shrink-0 text-base whitespace-nowrap sm:text-lg" />
+            {(() => {
+              const [icon, ...rest] = (isBar ? B.badgeBarista : B.badgeKitchen).split(" ");
+              const label = rest.join(" ");
+              return (
+                <span className="shrink-0 rounded-full bg-snow/10 px-2.5 py-1 text-xs font-semibold tracking-wide uppercase sm:px-3 sm:text-sm" title={label} aria-label={label}>
+                  {icon}
+                  <span className="hidden min-[355px]:inline"> {label}</span>
+                </span>
+              );
+            })()}
+            <span className={`flex shrink-0 items-center gap-1.5 text-xs ${live ? "text-leaf-br" : "text-amber-300"}`} title={live ? B.live : B.reconnecting}>
+              <span className={`size-2 rounded-full ${live ? "bg-leaf-br" : "bg-amber-300"}`} />
+              <span className="hidden min-[400px]:inline">{live ? B.live : B.reconnecting}</span>
             </span>
-            <span className={`flex items-center gap-1.5 text-xs ${live ? "text-leaf-br" : "text-amber-300"}`}>
-              <span className={`size-2 rounded-full ${live ? "bg-leaf-br" : "bg-amber-300"}`} /> {live ? B.live : B.reconnecting}
-            </span>
+            <div className="ml-auto flex shrink-0 items-center gap-2 lg:hidden">
+              <SoundControl soundUrl={alerts.soundUrl} blocked={alerts.blocked} mySound={alerts.mySound} onSaved={alerts.applyMySound} compact />
+              <button
+                data-testid="staff-menu-open"
+                onClick={() => setMenuOpen(true)}
+                aria-haspopup="dialog"
+                aria-label={L.mySound.menu}
+                className="grid size-10 place-items-center rounded-full bg-snow/10 text-lg"
+              >
+                ☰
+              </button>
+            </div>
           </div>
 
-          {isBar && (
-            <div className="flex rounded-full bg-snow/10 p-1 text-sm" role="tablist">
+          {/* View and filter tabs: scroll sideways on narrow screens instead of overflowing */}
+          <div className="-mx-3 flex gap-2 overflow-x-auto px-3 pb-0.5 [scrollbar-width:none] sm:-mx-5 sm:px-5 lg:mx-0 lg:gap-6 lg:overflow-visible lg:px-0 [&::-webkit-scrollbar]:hidden">
+            {isBar && (
+              <div className="flex shrink-0 rounded-full bg-snow/10 p-1 text-sm" role="tablist">
+                {(
+                  [
+                    ["tickets", L.flow.ticketsView],
+                    ["orders", L.flow.ordersView],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)} data-testid={`view-${k}`} className={`min-h-9 rounded-full px-3.5 py-1.5 font-semibold whitespace-nowrap transition sm:px-4 ${view === k ? "bg-snow text-ink" : "text-snow/70"}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className={`flex shrink-0 rounded-full bg-snow/10 p-1 text-sm ${isBar && view === "orders" ? "hidden lg:invisible lg:flex" : ""}`}>
               {(
                 [
-                  ["tickets", L.flow.ticketsView],
-                  ["orders", L.flow.ordersView],
+                  ["all", B.all],
+                  ["mine", B.mine],
+                  ["open", B.unassigned],
                 ] as const
               ).map(([k, label]) => (
-                <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)} data-testid={`view-${k}`} className={`rounded-full px-4 py-1.5 font-semibold transition ${view === k ? "bg-snow text-ink" : "text-snow/70"}`}>
+                <button key={k} onClick={() => setFilter(k)} aria-pressed={filter === k} className={`min-h-9 rounded-full px-3.5 py-1.5 font-semibold whitespace-nowrap transition sm:px-4 ${filter === k ? "bg-snow text-ink" : "text-snow/70"}`}>
                   {label}
                 </button>
               ))}
             </div>
-          )}
-
-          <div className={`flex rounded-full bg-snow/10 p-1 text-sm ${isBar && view === "orders" ? "invisible" : ""}`}>
-            {(
-              [
-                ["all", B.all],
-                ["mine", B.mine],
-                ["open", B.unassigned],
-              ] as const
-            ).map(([k, label]) => (
-              <button key={k} onClick={() => setFilter(k)} className={`rounded-full px-4 py-1.5 font-semibold transition ${filter === k ? "bg-snow text-ink" : "text-snow/70"}`}>
-                {label}
-              </button>
-            ))}
           </div>
 
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-            <SoundControl soundUrl={alerts.soundUrl} blocked={alerts.blocked} />
+          {/* Wide screens: everything inline, as before */}
+          <div className="ml-auto hidden flex-wrap items-center justify-end gap-2 lg:flex">
+            <SoundControl soundUrl={alerts.soundUrl} blocked={alerts.blocked} mySound={alerts.mySound} onSaved={alerts.applyMySound} />
             <ClockControl initial={initialShift} station={station} />
-            <div className="flex items-center gap-2 rounded-full bg-snow/10 p-1 sm:pl-3">
-              <span className="hidden text-sm sm:inline">
+            <div className="flex items-center gap-2 rounded-full bg-snow/10 p-1 pl-3">
+              <span className="text-sm">
                 <span className="text-snow/60">{B.signedInAs}</span>
                 <span className="font-semibold">{staff.full_name}</span>
               </span>
@@ -195,6 +223,19 @@ export function StationBoard({
           </div>
         </div>
       </header>
+      {menuOpen && (
+        <StaffMenu
+          staff={staff}
+          station={station}
+          initialShift={initialShift}
+          onClose={() => setMenuOpen(false)}
+          onSound={() => {
+            setMenuOpen(false);
+            setSoundOpen(true);
+          }}
+        />
+      )}
+      {soundOpen && <MySoundPanel view={alerts.mySound} effectiveUrl={alerts.soundUrl} onClose={() => setSoundOpen(false)} onSaved={alerts.applyMySound} />}
 
       {error && <p className="m-5 rounded-xl bg-st-cancel-bg p-3 text-sm text-st-cancel">{error}</p>}
 
@@ -202,7 +243,7 @@ export function StationBoard({
         <CounterView data={counter} staff={staff} reload={load} toast={showToast} />
       ) : (
       <>
-      <main className="grid gap-5 p-5 lg:grid-cols-3">
+      <main className="grid gap-5 p-3 sm:p-5 lg:grid-cols-3">
         {cols.map((c) => (
           <section key={c.key} className="min-w-0">
             <div className="mb-3 flex items-baseline justify-between px-1">
@@ -390,7 +431,7 @@ function TicketCard({
         <div className="flex flex-col items-end gap-1.5 text-right">
           <StatusPill status={t.status} label={L.status[t.status]} big />
           <span className={`text-sm font-semibold tabular-nums ${late ? "text-st-cancel" : warn ? "text-st-new" : "text-ink-3"}`}>
-            ⏱ {elapsed(t.created_at, now)} · {clock(t.created_at)}
+            <span className="whitespace-nowrap">⏱ {elapsed(t.created_at, now)}</span> <span className="whitespace-nowrap">· {clock(t.created_at)}</span>
           </span>
           {prepTime && <span className="text-xs text-ink-3">{B.prep(prepTime, !!t.ready_at)}</span>}
         </div>

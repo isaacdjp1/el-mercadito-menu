@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import type { Shift, Station } from "@/lib/types";
 import { api, useNow } from "@/lib/client/hooks";
@@ -17,6 +17,18 @@ export function ClockControl({ initial, station = null, dark = true }: { initial
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const now = useNow(30_000);
+
+  // The same control appears in the phone menu and the wide header: always
+  // show the server's current state (another device may have clocked in/out).
+  useEffect(() => {
+    let alive = true;
+    api<{ current: Shift | null }>("/api/time")
+      .then((r) => alive && setShift(r.current))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const toggle = async () => {
     if (shift && !confirm(C.confirmOut)) return;
@@ -59,7 +71,7 @@ export function ClockControl({ initial, station = null, dark = true }: { initial
         {shift ? C.clockOut : `⏱ ${C.clockIn}`}
       </button>
       {err && (
-        <p role="alert" className="absolute top-full right-0 z-30 mt-2 w-60 rounded-xl bg-st-cancel px-3 py-2 text-xs font-semibold text-white shadow-xl">
+        <p role="alert" className="absolute top-full right-0 z-30 mt-2 w-[min(15rem,calc(100vw-24px))] rounded-xl bg-st-cancel px-3 py-2 text-xs font-semibold text-white shadow-xl">
           {err}
         </p>
       )}
