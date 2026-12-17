@@ -94,9 +94,10 @@ export function Analytics({ realtime }: { realtime: RealtimeConfig }) {
 
       {/* Filters: one row, above everything they scope */}
       <div className="card mb-6 flex flex-wrap items-end gap-3 p-4">
-        <div>
+        <div className="min-w-0">
           <span className="label">{A.range}</span>
-          <div className="flex flex-wrap gap-1 rounded-full bg-paper p-1" role="radiogroup" aria-label={A.range}>
+          {/* Rounded rectangle, not a pill: on phones the presets wrap onto two or three rows. */}
+          <div className="flex flex-wrap gap-1 rounded-2xl bg-paper p-1 md:rounded-full" role="radiogroup" aria-label={A.range}>
             {(Object.keys(A.presets) as Preset[]).map((p) => (
               <button
                 key={p}
@@ -274,28 +275,30 @@ export function Analytics({ realtime }: { realtime: RealtimeConfig }) {
                   {d.extras.length === 0 ? (
                     <p className="text-sm text-ink-3">—</p>
                   ) : (
-                    <table className="w-full text-sm">
-                      <thead className="text-left text-xs tracking-wide text-ink-3 uppercase">
-                        <tr>
-                          <th className="py-2"></th>
-                          <th className="py-2 text-right">{A.qty}</th>
-                          <th className="py-2 text-right">{A.standalone}</th>
-                          <th className="py-2 text-right">{A.attached}</th>
-                          <th className="py-2 text-right">{A.revenue}</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-line tabular-nums">
-                        {d.extras.map((x) => (
-                          <tr key={x.id}>
-                            <td className="py-2 font-semibold">{lang === "es" ? x.name_es : x.name_en}</td>
-                            <td className="py-2 text-right font-semibold">{x.qty}</td>
-                            <td className="py-2 text-right text-ink-3">{x.standalone}</td>
-                            <td className="py-2 text-right text-ink-3">{x.attached}</td>
-                            <td className="py-2 text-right">{money(x.revenue)}</td>
+                    <div className="overflow-x-auto" data-testid="table-scroll">
+                      <table className="w-full text-sm">
+                        <thead className="text-left text-xs tracking-wide text-ink-3 uppercase">
+                          <tr>
+                            <th className="py-2"></th>
+                            <th className="py-2 text-right">{A.qty}</th>
+                            <th className="py-2 text-right">{A.standalone}</th>
+                            <th className="py-2 text-right">{A.attached}</th>
+                            <th className="py-2 text-right">{A.revenue}</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-line tabular-nums">
+                          {d.extras.map((x) => (
+                            <tr key={x.id}>
+                              <td className="py-2 font-semibold">{lang === "es" ? x.name_es : x.name_en}</td>
+                              <td className="py-2 text-right font-semibold">{x.qty}</td>
+                              <td className="py-2 text-right text-ink-3">{x.standalone}</td>
+                              <td className="py-2 text-right text-ink-3">{x.attached}</td>
+                              <td className="py-2 text-right">{money(x.revenue)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   )}
                 </Card>
               </div>
@@ -410,52 +413,56 @@ function EmployeeSales({ range, tick, money }: { range: { from: string; to: stri
           {preps.length === 0 ? (
             <p className="text-sm text-ink-3">—</p>
           ) : (
-            <table className="w-full text-sm">
-              <thead className="text-left text-xs tracking-wide text-ink-3 uppercase">
-                <tr>
-                  <th className="py-2 align-bottom">{S.employee}</th>
-                  <th className="py-2 pl-3 text-right align-bottom">{S.itemsPrepared}</th>
-                  <th className="py-2 pl-3 text-right align-bottom">{S.ticketsCompleted}</th>
-                  <th className="py-2 pl-3 text-right align-bottom">{S.prepValue}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line tabular-nums">
-                {preps.map((r) => (
-                  <tr key={r.id}>
-                    <td className="py-2 font-semibold">{r.full_name}</td>
-                    <td className="py-2 pl-3 text-right">{r.itemsPrepared}</td>
-                    <td className="py-2 pl-3 text-right">{r.ticketsCompleted}</td>
-                    <td className="py-2 pl-3 text-right text-ink-3">{money(r.prepValue)}</td>
+            <div className="overflow-x-auto" data-testid="table-scroll">
+              <table className="w-full text-sm">
+                <thead className="text-left text-xs tracking-wide text-ink-3 uppercase">
+                  <tr>
+                    <th className="py-2 align-bottom">{S.employee}</th>
+                    <th className="py-2 pl-3 text-right align-bottom">{S.itemsPrepared}</th>
+                    <th className="py-2 pl-3 text-right align-bottom">{S.ticketsCompleted}</th>
+                    <th className="py-2 pl-3 text-right align-bottom">{S.prepValue}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-line tabular-nums">
+                  {preps.map((r) => (
+                    <tr key={r.id}>
+                      <td className="py-2 font-semibold">{r.full_name}</td>
+                      <td className="py-2 pl-3 text-right">{r.itemsPrepared}</td>
+                      <td className="py-2 pl-3 text-right">{r.ticketsCompleted}</td>
+                      <td className="py-2 pl-3 text-right text-ink-3">{money(r.prepValue)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </Card>
         <Card title={S.cashierTitle} sub={S.cashierNote}>
           {cashiers.length === 0 ? (
             <p className="text-sm text-ink-3">—</p>
           ) : (
-            <table className="w-full text-sm">
-              <thead className="text-left text-xs tracking-wide text-ink-3 uppercase">
-                <tr>
-                  <th className="py-2 align-bottom">{S.employee}</th>
-                  <th className="py-2 pl-3 text-right align-bottom">{S.paymentsConfirmed}</th>
-                  <th className="py-2 pl-3 text-right align-bottom">{S.amountConfirmed}</th>
-                  <th className="py-2 pl-3 text-right align-bottom">{S.refunds}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line tabular-nums">
-                {cashiers.map((r) => (
-                  <tr key={r.id}>
-                    <td className="py-2 font-semibold">{r.full_name}</td>
-                    <td className="py-2 pl-3 text-right">{r.paymentsConfirmed}</td>
-                    <td className="py-2 pl-3 text-right">{money(r.amountConfirmed)}</td>
-                    <td className="py-2 pl-3 text-right text-ink-3">{r.refundsRecorded}</td>
+            <div className="overflow-x-auto" data-testid="table-scroll">
+              <table className="w-full text-sm">
+                <thead className="text-left text-xs tracking-wide text-ink-3 uppercase">
+                  <tr>
+                    <th className="py-2 align-bottom">{S.employee}</th>
+                    <th className="py-2 pl-3 text-right align-bottom">{S.paymentsConfirmed}</th>
+                    <th className="py-2 pl-3 text-right align-bottom">{S.amountConfirmed}</th>
+                    <th className="py-2 pl-3 text-right align-bottom">{S.refunds}</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-line tabular-nums">
+                  {cashiers.map((r) => (
+                    <tr key={r.id}>
+                      <td className="py-2 font-semibold">{r.full_name}</td>
+                      <td className="py-2 pl-3 text-right">{r.paymentsConfirmed}</td>
+                      <td className="py-2 pl-3 text-right">{money(r.amountConfirmed)}</td>
+                      <td className="py-2 pl-3 text-right text-ink-3">{r.refundsRecorded}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </Card>
       </div>
@@ -476,6 +483,7 @@ export function Card({ title, sub, children, className = "" }: { title: string; 
 }
 
 export function Tile({ label, value, sub, hero, small, swatch, warn }: { label: string; value: string; sub?: string; hero?: boolean; small?: boolean; swatch?: string; warn?: boolean }) {
+  const money = /^(.+)\u00a0(CAD)$/.exec(value);
   return (
     <div className={`card @container min-w-0 p-5 ${hero ? "bg-ink text-snow" : ""} ${warn ? "ring-2 ring-st-new/40" : ""}`}>
       <p className={`flex items-center gap-2 text-sm font-medium ${hero ? "text-snow/70" : "text-ink-3"}`}>
@@ -483,11 +491,17 @@ export function Tile({ label, value, sub, hero, small, swatch, warn }: { label: 
         {label}
       </p>
       <p
-        className={`mt-1 font-display font-medium tracking-tight whitespace-nowrap tabular-nums ${
+        className={`mt-1 font-display leading-tight font-medium tracking-tight tabular-nums ${
           hero ? "text-[clamp(1.5rem,13cqi,3rem)]" : small ? "text-2xl" : "text-[clamp(1.375rem,12cqi,2.25rem)]"
         }`}
       >
-        {value}
+        {money ? (
+          <>
+            <span className="whitespace-nowrap">{money[1]}</span> <span className="text-[0.5em] font-semibold tracking-wide opacity-70">{money[2]}</span>
+          </>
+        ) : (
+          <span className="whitespace-nowrap">{value}</span>
+        )}
       </p>
       {sub && <p className={`mt-1 text-xs ${hero ? "text-snow/60" : warn ? "font-semibold text-st-new" : "text-ink-4"}`}>{sub}</p>}
     </div>

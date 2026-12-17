@@ -80,7 +80,7 @@ export function EmployeeSalesDetail({ id, initial }: { id: string; initial: { fr
       <div className="card mb-6 flex flex-wrap items-end gap-3 p-4">
         <div>
           <span className="label">{A.range}</span>
-          <div className="flex flex-wrap gap-1 rounded-full bg-paper p-1" role="radiogroup" aria-label={A.range}>
+          <div className="flex flex-wrap gap-1 rounded-2xl bg-paper p-1 md:rounded-full" role="radiogroup" aria-label={A.range}>
             {(Object.keys(A.presets) as Preset[]).map((p) => (
               <button
                 key={p}

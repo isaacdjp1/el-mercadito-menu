@@ -2,6 +2,7 @@
 import { useEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Status } from "@/lib/types";
+import { moneyParts } from "@/lib/config";
 
 const STATUS_STYLE: Record<Status, string> = {
   NEW: "bg-st-new-bg text-st-new ring-st-new/25",
@@ -134,4 +135,18 @@ export function Spinner() {
 
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="rounded-2xl border border-dashed border-line px-6 py-10 text-center text-sm text-ink-3">{children}</div>;
+}
+
+/**
+ * A large money figure (dashboard tiles): the amount never breaks, and "CAD"
+ * is set smaller after it, dropping to the next line only when a tile is too
+ * narrow for both.
+ */
+export function Money({ cents, lang = "en" }: { cents: number; lang?: "en" | "es" }) {
+  const { amount, currency } = moneyParts(cents, lang);
+  return (
+    <span className="tabular-nums" data-testid="money">
+      <span className="whitespace-nowrap">{amount}</span> <span className="text-[0.55em] font-semibold tracking-wide opacity-70">{currency}</span>
+    </span>
+  );
 }

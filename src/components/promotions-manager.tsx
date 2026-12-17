@@ -97,7 +97,7 @@ export function PromotionsManager({ staff, realtime }: { staff: StaffSession; re
   if (!promos) return <p className="py-10 text-center text-ink-3">{error ?? <Spinner />}</p>;
 
   return (
-    <div className="grid gap-5" data-testid="promotions-manager">
+    <div className="grid grid-cols-1 gap-5" data-testid="promotions-manager">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <p className="max-w-xl text-sm text-ink-3">{canManage ? P.intro : P.readOnlyIntro}</p>
         {canManage && (
@@ -123,7 +123,7 @@ export function PromotionsManager({ staff, realtime }: { staff: StaffSession; re
       {error && !edit && <p className="rounded-xl bg-st-cancel-bg p-3 text-sm text-st-cancel">{error}</p>}
 
       {isBoss && popup && (
-        <section className="card grid gap-3 p-5" data-testid="popup-settings">
+        <section className="card grid min-w-0 grid-cols-1 gap-3 p-4 sm:p-5" data-testid="popup-settings">
           <h3 className="font-semibold">{P.popupTitle}</h3>
           <div className="flex flex-wrap gap-2" role="radiogroup">
             {(
@@ -156,11 +156,11 @@ export function PromotionsManager({ staff, realtime }: { staff: StaffSession; re
       {promos.length === 0 ? (
         <p className="rounded-2xl border border-dashed border-line py-12 text-center text-ink-3">{P.none}</p>
       ) : (
-        <ul className="grid gap-3 sm:grid-cols-2">
+        <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           {promos.map((p) => {
             const st = status(p);
             return (
-              <li key={p.id} className="card flex gap-4 p-4" data-testid="promo-row">
+              <li key={p.id} className="card flex min-w-0 gap-3 p-3.5 sm:gap-4 sm:p-4" data-testid="promo-row">
                 <div className="grid h-36 w-[81px] shrink-0 place-items-center overflow-hidden rounded-lg bg-ink">
                   {p.image_url ? (
                     // eslint-disable-next-line @next/next/no-img-element

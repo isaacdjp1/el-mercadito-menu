@@ -124,12 +124,12 @@ export function OrderDetail({ id, realtime, staff }: { id: string; realtime: Rea
               <table className="w-full text-sm">
                 <thead className="text-left text-[0.65rem] tracking-wider text-ink-4 uppercase">
                   <tr>
-                    <th className="px-5 pt-3 pb-1">{O.item}</th>
-                    <th className="px-2 pt-3 pb-1">{O.accepted}</th>
-                    <th className="px-2 pt-3 pb-1">{O.prepared}</th>
-                    <th className="px-2 pt-3 pb-1">{O.ready}</th>
-                    <th className="px-2 pt-3 pb-1">{O.completed}</th>
-                    <th className="px-5 pt-3 pb-1 text-right">{O.amount}</th>
+                    <th className="px-4 pt-3 pb-1 sm:px-5">{O.item}</th>
+                    <th className="hidden px-2 pt-3 pb-1 md:table-cell">{O.accepted}</th>
+                    <th className="hidden px-2 pt-3 pb-1 md:table-cell">{O.prepared}</th>
+                    <th className="hidden px-2 pt-3 pb-1 md:table-cell">{O.ready}</th>
+                    <th className="hidden px-2 pt-3 pb-1 md:table-cell">{O.completed}</th>
+                    <th className="px-4 pt-3 pb-1 text-right sm:px-5">{O.amount}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line">
@@ -137,8 +137,8 @@ export function OrderDetail({ id, realtime, staff }: { id: string; realtime: Rea
                     .filter((i) => i.ticket_id === t.id)
                     .map((i) => (
                       <tr key={i.id} className="align-top">
-                        <td className="px-5 py-3">
-                          <p className="font-semibold">
+                        <td className="min-w-0 px-4 py-3 sm:px-5">
+                          <p className="font-semibold break-words">
                             {i.quantity}× {localized(i, lang)}
                           </p>
                           {i.modifiers.length > 0 && <p className="text-xs text-ink-3">{i.modifiers.map((m) => localized(m, lang)).join(" · ")}</p>}
@@ -152,12 +152,28 @@ export function OrderDetail({ id, realtime, staff }: { id: string; realtime: Rea
                           <div className="mt-1">
                             <StatusPill status={i.status} label={L.status[i.status]} />
                           </div>
+                          {/* Phones: the four timestamps under the item instead of four extra columns. */}
+                          <dl className="mt-2 grid grid-cols-1 gap-x-3 gap-y-1.5 text-xs min-[360px]:grid-cols-2 md:hidden" data-testid="item-stamps">
+                            {(
+                              [
+                                [O.accepted, i.accepted_at, i.accepted_by],
+                                [O.prepared, i.started_at, i.prepared_by],
+                                [O.ready, i.ready_at, i.ready_by],
+                                [O.completed, i.completed_at, i.completed_by],
+                              ] as const
+                            ).map(([label, at, by]) => (
+                              <div key={label} className="min-w-0">
+                                <dt className="text-[0.7rem] font-semibold text-ink-4">{label}</dt>
+                                <dd className="break-words">{at ? <><span className="tabular-nums">{clock(at)}</span> <span className="text-ink-3">· {who(by)}</span></> : <span className="text-ink-4">—</span>}</dd>
+                              </div>
+                            ))}
+                          </dl>
                         </td>
                         <Stamp at={i.accepted_at} by={who(i.accepted_by)} />
                         <Stamp at={i.started_at} by={who(i.prepared_by)} />
                         <Stamp at={i.ready_at} by={who(i.ready_by)} />
                         <Stamp at={i.completed_at} by={who(i.completed_by)} />
-                        <td className="px-5 py-3 text-right tabular-nums">
+                        <td className="px-4 py-3 text-right whitespace-nowrap tabular-nums sm:px-5">
                           {formatCents(i.line_total_cents, lang)}
                           {i.quantity > 1 && <p className="text-xs text-ink-4">{formatCents(i.unit_price_cents, lang)} {O.each}</p>}
                         </td>
@@ -412,7 +428,7 @@ export function OrderDetail({ id, realtime, staff }: { id: string; realtime: Rea
 
 function Stamp({ at, by }: { at: string | null; by: string }) {
   return (
-    <td className="px-2 py-3 text-xs">
+    <td className="hidden px-2 py-3 text-xs md:table-cell">
       {at ? (
         <>
           <p className="tabular-nums">{clock(at)}</p>

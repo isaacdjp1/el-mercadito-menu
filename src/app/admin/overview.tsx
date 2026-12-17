@@ -1,11 +1,11 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import type { RealtimeConfig } from "@/lib/server/env";
 import type { Role, Status } from "@/lib/types";
 import { formatCents } from "@/lib/config";
 import { api, clock, elapsed, useLive, useNow } from "@/lib/client/hooks";
-import { StatusPill } from "@/components/ui";
+import { Money, StatusPill } from "@/components/ui";
 import { PageHeader } from "./shell";
 
 interface StationStats {
@@ -58,11 +58,11 @@ export function Overview({ realtime }: { realtime: RealtimeConfig }) {
       <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-6 [&>*]:min-w-0">
         <Kpi
           label="Collected today"
-          value={formatCents(d.collectedCents)}
+          value={<Money cents={d.collectedCents} />}
           sub={`Cash ${formatCents(d.collectedCashCents)} · Card ${formatCents(d.collectedCardCents)}`}
           accent
         />
-        <Kpi label="Awaiting payment" value={formatCents(d.pendingCents)} sub={`${d.pendingCount} order${d.pendingCount === 1 ? "" : "s"} · ordered today ${formatCents(d.salesCents)}`} />
+        <Kpi label="Awaiting payment" value={<Money cents={d.pendingCents} />} sub={`${d.pendingCount} order${d.pendingCount === 1 ? "" : "s"} · ordered today ${formatCents(d.salesCents)}`} />
         <Kpi label="Total orders" value={d.totalOrders} sub={d.cancelledOrders ? `${d.cancelledOrders} cancelled` : "today"} />
         <Kpi label="Active orders" value={d.activeOrders} sub="in progress now" />
         <Kpi label="Completed" value={d.completedOrders} sub="today" />
@@ -87,8 +87,10 @@ export function Overview({ realtime }: { realtime: RealtimeConfig }) {
                     <span className="w-14 shrink-0 font-display text-xl font-medium tabular-nums sm:w-16 sm:text-2xl">#{o.order_number}</span>
                     <span className="min-w-0 flex-1 truncate font-medium">{o.table_name}</span>
                     <span className="hidden shrink-0 text-sm whitespace-nowrap text-ink-3 tabular-nums min-[420px]:inline">{elapsed(o.created_at, now)}</span>
-                    <span className="w-[4.5rem] shrink-0 text-right text-sm font-semibold whitespace-nowrap tabular-nums sm:w-20">{formatCents(o.total_cents)}</span>
-                    <StatusPill status={o.status} />
+                    <span className="flex shrink-0 flex-col items-end gap-1 min-[420px]:flex-row min-[420px]:items-center min-[420px]:gap-3">
+                      <span className="text-right text-sm font-semibold whitespace-nowrap tabular-nums min-[420px]:min-w-24">{formatCents(o.total_cents)}</span>
+                      <StatusPill status={o.status} />
+                    </span>
                   </Link>
                 </li>
               ))}
@@ -168,11 +170,11 @@ export function Overview({ realtime }: { realtime: RealtimeConfig }) {
   );
 }
 
-function Kpi({ label, value, sub, accent }: { label: string; value: string | number; sub: string; accent?: boolean }) {
+function Kpi({ label, value, sub, accent }: { label: string; value: ReactNode; sub: string; accent?: boolean }) {
   return (
     <div className={`rounded-2xl p-4 sm:p-5 ${accent ? "bg-ink text-snow" : "card"}`}>
       <p className={`text-xs font-semibold tracking-wide uppercase ${accent ? "text-snow/60" : "text-ink-3"}`}>{label}</p>
-      <p className="mt-2 font-display text-2xl font-medium break-words tabular-nums sm:text-3xl">{value}</p>
+      <p className="mt-2 font-display text-2xl leading-tight font-medium tabular-nums sm:text-3xl">{value}</p>
       <p className={`mt-1 text-xs ${accent ? "text-snow/50" : "text-ink-4"}`}>{sub}</p>
     </div>
   );
@@ -195,7 +197,7 @@ function StationCard({ title, s, href }: { title: string; s: StationStats; href:
         {rows.map((r) => (
           <div key={r} className="min-w-0 rounded-xl bg-paper py-3">
             <p className="font-display text-2xl font-medium tabular-nums">{s.byStatus[r] ?? 0}</p>
-            <p className="mt-0.5 text-[0.55rem] font-bold tracking-wider text-ink-3 uppercase">{r === "COMPLETED" ? "Done" : r === "PREPARING" ? "Prep" : r}</p>
+            <p className="mt-0.5 truncate px-0.5 text-[0.6rem] font-bold text-ink-3 capitalize">{(r === "COMPLETED" ? "Done" : r === "PREPARING" ? "Prep" : r).toLowerCase()}</p>
           </div>
         ))}
       </div>

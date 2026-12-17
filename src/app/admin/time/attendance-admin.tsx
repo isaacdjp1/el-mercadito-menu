@@ -62,7 +62,7 @@ export function AttendanceAdmin() {
       <PageHeader eyebrow={T.intro} title={T.title} actions={<button className="btn-leaf" onClick={() => setAdding(true)}>{T.addEntry}</button>} />
 
       <div className="card mb-6 flex flex-wrap items-end gap-3 p-4">
-        <div className="flex flex-wrap gap-1 rounded-full bg-paper p-1" role="radiogroup">
+        <div className="flex flex-wrap gap-1 rounded-2xl bg-paper p-1 md:rounded-full" role="radiogroup">
           {(
             [
               ["today", T.today],

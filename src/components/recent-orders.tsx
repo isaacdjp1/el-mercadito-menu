@@ -312,7 +312,7 @@ function SettleDialog({ orders, onClose, onDone }: { orders: RecentOrder[]; onCl
 
   return (
     <Modal open onClose={onClose} title={R.settleTitle}>
-      <div className="grid gap-4 p-4 sm:p-6" data-testid="settle-dialog">
+      <div className="grid grid-cols-1 gap-4 p-4 sm:p-6" data-testid="settle-dialog">
         <p className="text-sm text-ink-2">{R.settleWhich}</p>
         <ul className="divide-y divide-line rounded-xl bg-paper px-3 text-sm" data-testid="settle-orders">
           {sorted.map((o) => {

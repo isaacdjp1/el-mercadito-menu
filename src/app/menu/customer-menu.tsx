@@ -601,8 +601,8 @@ function ProductSheet({
           ✕
         </button>
       </div>
-      <div className="px-6 pt-4 pb-6">
-        <h2 className="pr-10 font-display text-3xl leading-tight font-medium">{name(p)}</h2>
+      <div className="px-5 pt-4 pb-5 sm:px-6">
+        <h2 className={`font-display text-[1.75rem] leading-tight font-medium break-words sm:text-3xl ${p.image_url ? "" : "pr-10"}`}>{name(p)}</h2>
         <p className="mt-1 text-lg font-semibold tabular-nums">{formatCents(p.price_cents, lang)}</p>
         {(lang === "es" ? p.description_es : p.description_en) && (
           <p className="mt-2 leading-relaxed text-ink-3">{lang === "es" ? p.description_es : p.description_en}</p>
@@ -611,20 +611,21 @@ function ProductSheet({
         <OptionGroups groups={p.groups} sel={sel} setSel={setSel} lang={lang} />
 
         {extras.length > 0 && (
-          <fieldset className="mt-6">
-            <legend className="flex w-full items-center justify-between">
-              <span className="font-semibold">{t.addExtras}</span>
-              <span className="text-xs font-semibold text-ink-4">{t.optional}</span>
+          <fieldset className="mt-6 min-w-0">
+            <legend className="flex w-full flex-wrap items-baseline justify-between gap-x-3">
+              <span className="min-w-0 font-semibold break-words">{t.addExtras}</span>
+              <span className="shrink-0 text-xs font-semibold text-ink-4">{t.optional}</span>
             </legend>
             <ul className="mt-2 divide-y divide-line rounded-xl border border-line bg-white">
               {extras.map((x) => (
                 <li key={x.id} className={`flex items-center gap-3 px-3.5 py-2.5 ${x.available ? "" : "bg-paper text-ink-4"}`}>
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-semibold">{name(x)}</p>
-                    <p className="text-xs text-ink-3">
+                    <p className="text-sm leading-snug font-semibold break-words">{name(x)}</p>
+                    <p className="mt-0.5 text-xs text-ink-3">
                       {x.available ? (
                         <>
-                          {t.orderOf(x.quantity_included, (lang === "es" ? x.unit_es : x.unit_en) || "")} · +{formatCents(x.price_cents, lang)}
+                          {t.orderOf(x.quantity_included, (lang === "es" ? x.unit_es : x.unit_en) || "")} ·{" "}
+                          <span className="whitespace-nowrap tabular-nums">+{formatCents(x.price_cents, lang)}</span>
                         </>
                       ) : (
                         t.outOfStock
@@ -632,7 +633,7 @@ function ProductSheet({
                     </p>
                   </div>
                   {x.available && (
-                    <div className="origin-right scale-90">
+                    <div className="shrink-0 origin-right scale-90">
                       <Stepper min={0} max={5} value={ex[x.id] ?? 0} onChange={(n) => setEx((s) => ({ ...s, [x.id]: n }))} />
                     </div>
                   )}
@@ -652,20 +653,15 @@ function ProductSheet({
             className="input mt-2 resize-none"
           />
         </label>
-
-        <div className="mt-6 flex items-center gap-3">
-          <Stepper value={qty} onChange={setQty} />
-          <button
-            className="btn-leaf btn-xl flex-1"
-            disabled={missing.length > 0 || !p.available}
-            onClick={() =>
-              onAdd({ key: uuid(), kind: "product", productId: p.id, quantity: qty, optionIds, extras: chosenExtras, notes: notes.trim() })
-            }
-          >
-            {t.addToOrder} · {formatCents(unit * qty, lang)}
-          </button>
-        </div>
       </div>
+      <AddBar
+        qty={qty}
+        setQty={setQty}
+        label={t.addToOrder}
+        total={formatCents(unit * qty, lang)}
+        disabled={missing.length > 0 || !p.available}
+        onAdd={() => onAdd({ key: uuid(), kind: "product", productId: p.id, quantity: qty, optionIds, extras: chosenExtras, notes: notes.trim() })}
+      />
     </Modal>
   );
 }
@@ -701,38 +697,66 @@ function OptionGroups({
       if (cur.length >= g.max_select) return s;
       return { ...s, [g.id]: [...cur, oid] };
     });
-  const chip = (on: boolean) =>
-    `flex items-center justify-between rounded-xl border px-3.5 py-3 text-left text-sm transition ${
-      on ? "border-leaf bg-leaf-l font-semibold text-leaf-dp" : "border-line bg-white hover:border-ink-4"
+  /*
+   * Each choice is a card: a radio / check mark, then the name with its price
+   * on its own line underneath, so the two can never overlap and long names
+   * wrap freely. Two columns only when the group itself is wide enough (a
+   * container query, not the screen width): about 430 px phones and up; one column below,
+   * where a long word like "(decaffeinated)" would otherwise have to break.
+   */
+  const card = (on: boolean) =>
+    `grid min-h-15 w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 rounded-xl border px-3.5 py-2.5 text-left text-sm transition ${
+      on ? "border-leaf bg-leaf-l text-leaf-dp ring-1 ring-leaf" : "border-line bg-white text-ink hover:border-ink-4"
     }`;
+  const mark = (on: boolean, multi: boolean) => (
+    <span
+      aria-hidden
+      className={`grid size-5 shrink-0 place-items-center border-2 text-[0.7rem] leading-none font-bold transition ${multi ? "rounded-md" : "rounded-full"} ${
+        on ? "border-leaf bg-leaf text-white" : "border-ink-4/60 bg-white text-transparent"
+      }`}
+    >
+      ✓
+    </span>
+  );
   return (
     <>
       {groups.map((g) => {
         const none = g.min_select === 0 && g.none_label_en ? (lang === "es" ? g.none_label_es || g.none_label_en : g.none_label_en) : null;
         const empty = (sel[g.id]?.length ?? 0) === 0;
+        const multi = g.max_select > 1;
         return (
-          <fieldset key={g.id} className="mt-6">
-            <legend className="flex w-full items-center justify-between">
-              <span className="font-semibold">{name(g)}</span>
-              <span className={`text-xs font-semibold ${g.min_select > 0 ? "text-st-new" : "text-ink-4"}`}>
-                {g.min_select > 0 ? t.required : g.max_select > 1 ? t.chooseUpTo(g.max_select) : t.optional}
+          <fieldset key={g.id} className="mt-6 min-w-0" data-testid="option-group">
+            <legend className="flex w-full flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+              <span className="min-w-0 font-semibold break-words">{name(g)}</span>
+              <span className={`shrink-0 text-xs font-semibold ${g.min_select > 0 ? "text-st-new" : "text-ink-4"}`}>
+                {g.min_select > 0 ? t.required : multi ? t.chooseUpTo(g.max_select) : t.optional}
               </span>
             </legend>
-            <div className="mt-2 grid grid-cols-2 gap-2">
-              {none && (
-                <button type="button" aria-pressed={empty} data-testid="none-choice" onClick={() => setSel((s) => ({ ...s, [g.id]: [] }))} className={chip(empty)}>
-                  <span>{none}</span>
-                </button>
-              )}
-              {g.options.map((o) => {
-                const on = !!sel[g.id]?.includes(o.id);
-                return (
-                  <button key={o.id} type="button" aria-pressed={on} onClick={() => toggle(g, o.id)} className={chip(on)}>
-                    <span>{name(o)}</span>
-                    {o.price_delta_cents > 0 && <span className="text-xs tabular-nums">+{formatCents(o.price_delta_cents, lang)}</span>}
+            <div className="@container mt-2">
+              <div className="grid grid-cols-1 gap-2 @[22rem]:grid-cols-2">
+                {none && (
+                  <button type="button" aria-pressed={empty} data-testid="none-choice" onClick={() => setSel((s) => ({ ...s, [g.id]: [] }))} className={card(empty)}>
+                    {mark(empty, false)}
+                    <span className={`min-w-0 leading-snug break-words ${empty ? "font-semibold" : "font-medium"}`}>{none}</span>
                   </button>
-                );
-              })}
+                )}
+                {g.options.map((o) => {
+                  const on = !!sel[g.id]?.includes(o.id);
+                  return (
+                    <button key={o.id} type="button" aria-pressed={on} onClick={() => toggle(g, o.id)} className={card(on)} data-testid="option-card">
+                      {mark(on, multi)}
+                      <span className="flex min-w-0 flex-col">
+                        <span className={`leading-snug break-words ${on ? "font-semibold" : "font-medium"}`}>{name(o)}</span>
+                        {o.price_delta_cents > 0 && (
+                          <span className={`mt-0.5 text-xs whitespace-nowrap tabular-nums ${on ? "text-leaf-dp" : "text-ink-3"}`} data-testid="option-price">
+                            +{formatCents(o.price_delta_cents, lang)}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </fieldset>
         );
@@ -809,15 +833,23 @@ function PromoPopup({
   const title = lang === "es" ? pr.title_es : pr.title_en;
   const desc = lang === "es" ? pr.description_es : pr.description_en;
   return (
-    <div className="animate-fade fixed inset-0 z-[60] flex flex-col items-center justify-center bg-ink/80 p-4 backdrop-blur-md" onClick={onClose} role="dialog" aria-modal="true" aria-label={title} data-testid="promo-popup">
-      <div className="relative flex max-h-full w-full max-w-md flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
+    <div
+      className="animate-fade fixed inset-0 z-[60] flex flex-col items-center overflow-y-auto overscroll-contain bg-ink/80 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-md"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      data-testid="promo-popup"
+    >
+      {/* my-auto: centred while it fits; on a short (landscape) screen it scrolls instead of being cut off. */}
+      <div className="relative my-auto flex w-full max-w-md flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
         <button onClick={onClose} aria-label={t.closeOffer} className="absolute -top-1 right-0 z-10 grid size-11 place-items-center rounded-full bg-snow text-lg font-bold text-ink shadow-lg sm:-right-14" data-testid="promo-close">
           ✕
         </button>
         {pr.image_url ? (
           <picture className="block min-h-0">
             {pr.image_wide_url && <source media="(min-aspect-ratio: 4/3)" srcSet={pr.image_wide_url} />}
-            <img src={pr.image_url} alt={title} className="max-h-[68dvh] w-auto max-w-full rounded-2xl object-contain shadow-2xl" data-testid="promo-flyer" />
+            <img src={pr.image_url} alt={title} className="max-h-[68dvh] w-auto max-w-full rounded-2xl object-contain shadow-2xl [@media(max-height:520px)]:max-h-[55dvh]" data-testid="promo-flyer" />
           </picture>
         ) : (
           <div className="w-full rounded-2xl bg-snow p-8 text-center">
@@ -879,23 +911,23 @@ function PromoSheet({
   const ok = pr.orderable && comps.length === pr.products.length && comps.every((c) => c.p.available);
   return (
     <Modal open onClose={onClose}>
-      <div className="relative px-6 pt-6">
+      <div className="relative px-5 pt-6 sm:px-6">
         <button onClick={onClose} aria-label={t.close} className="absolute top-3 right-3 grid size-10 place-items-center rounded-full bg-paper">
           ✕
         </button>
         <p className="eyebrow text-amber-700">★ {t.offerBadge}</p>
-        <h2 className="mt-1 pr-10 font-display text-3xl leading-tight font-medium">{name({ name_en: pr.title_en, name_es: pr.title_es })}</h2>
+        <h2 className="mt-1 pr-10 font-display text-[1.75rem] leading-tight font-medium break-words sm:text-3xl">{name({ name_en: pr.title_en, name_es: pr.title_es })}</h2>
         <PromoPrice promo={pr} lang={lang} />
         <p className="mt-1 text-sm text-ink-3">
           {t.offerIncludes}: {comps.map((c) => name(c.p)).join(" + ")}
         </p>
       </div>
-      <div className="px-6 pb-6" data-testid="promo-sheet">
+      <div className="px-5 pb-5 sm:px-6" data-testid="promo-sheet">
         {comps.map((c, i) => {
           const groups = promoGroups(c.p, c.x.excluded_group_ids);
           if (!groups.length) return null;
           return (
-            <section key={`${c.x.product_id}-${i}`} className="mt-6 rounded-2xl border border-line p-4">
+            <section key={`${c.x.product_id}-${i}`} className="mt-6 rounded-2xl border border-line p-3.5 sm:p-4">
               <h3 className="font-semibold">{t.chooseFor(name(c.p))}</h3>
               <OptionGroups
                 groups={groups}
@@ -911,27 +943,25 @@ function PromoSheet({
           <textarea value={notes} onChange={(e) => setNotes(e.target.value.slice(0, 200))} rows={2} placeholder={t.specialPlaceholder} className="input mt-2 resize-none" />
         </label>
         {!ok && <p className="mt-4 rounded-xl bg-st-cancel-bg px-3.5 py-2.5 text-sm text-st-cancel">{t.offerUnavailable}</p>}
-        <div className="mt-6 flex items-center gap-3">
-          <Stepper value={qty} onChange={setQty} />
-          <button
-            className="btn-leaf btn-xl flex-1"
-            disabled={missing || !ok}
-            data-testid="promo-add"
-            onClick={() =>
-              onAdd({
-                key: uuid(),
-                kind: "promo",
-                promotionId: pr.id,
-                quantity: qty,
-                components: comps.map((c, i) => ({ productId: c.x.product_id, optionIds: Object.values(sels[i]).flat() })),
-                notes: notes.trim(),
-              })
-            }
-          >
-            {t.addOffer} · {formatCents((pr.price_cents + deltas) * qty, lang)}
-          </button>
-        </div>
       </div>
+      <AddBar
+        qty={qty}
+        setQty={setQty}
+        label={t.addOffer}
+        total={formatCents((pr.price_cents + deltas) * qty, lang)}
+        disabled={missing || !ok}
+        testId="promo-add"
+        onAdd={() =>
+          onAdd({
+            key: uuid(),
+            kind: "promo",
+            promotionId: pr.id,
+            quantity: qty,
+            components: comps.map((c, i) => ({ productId: c.x.product_id, optionIds: Object.values(sels[i]).flat() })),
+            notes: notes.trim(),
+          })
+        }
+      />
     </Modal>
   );
 }
@@ -955,20 +985,71 @@ function ExtraSheet({ extra: x, lang, onClose, onAdd }: { extra: Extra; lang: La
           ✕
         </button>
       </div>
-      <div className="px-6 pt-4 pb-6">
+      <div className="px-5 pt-4 pb-5 sm:px-6">
         <p className="eyebrow text-leaf">{t.extras}</p>
-        <h2 className="mt-1 pr-10 font-display text-3xl leading-tight font-medium">{name}</h2>
+        <h2 className="mt-1 pr-10 font-display text-[1.75rem] leading-tight font-medium break-words sm:text-3xl">{name}</h2>
         <p className="mt-1 text-lg font-semibold tabular-nums">{formatCents(x.price_cents, lang)}</p>
         <p className="mt-2 text-ink-3">{orderOf}</p>
         {desc && desc !== orderOf && <p className="mt-1 text-ink-3">{desc}</p>}
-        <div className="mt-6 flex items-center gap-3">
-          <Stepper value={qty} onChange={setQty} />
-          <button className="btn-leaf btn-xl flex-1" disabled={!x.available} onClick={() => onAdd({ key: uuid(), kind: "extra", extraId: x.id, quantity: qty, notes: "" })}>
-            {t.addToOrder} · {formatCents(x.price_cents * qty, lang)}
-          </button>
-        </div>
       </div>
+      <AddBar
+        qty={qty}
+        setQty={setQty}
+        label={t.addToOrder}
+        total={formatCents(x.price_cents * qty, lang)}
+        disabled={!x.available}
+        onAdd={() => onAdd({ key: uuid(), kind: "extra", extraId: x.id, quantity: qty, notes: "" })}
+      />
     </Modal>
+  );
+}
+
+/**
+ * The quantity + add button at the foot of every item sheet. Pinned to the
+ * bottom of the sheet while its content scrolls, so it is always reachable.
+ * One row at every width: on narrow sheets (a container query) the button
+ * shows a short label with the total underneath; the full label otherwise.
+ */
+function AddBar({
+  qty,
+  setQty,
+  label,
+  total,
+  disabled,
+  onAdd,
+  testId,
+}: {
+  qty: number;
+  setQty: (n: number) => void;
+  label: string;
+  total: string;
+  disabled: boolean;
+  onAdd: () => void;
+  testId?: string;
+}) {
+  const { t } = useLang();
+  return (
+    <div className="@container sticky bottom-0 z-10 border-t border-line bg-snow/95 px-5 py-3 backdrop-blur sm:px-6" data-testid="add-bar">
+      <div className="flex items-center gap-3">
+        <Stepper value={qty} onChange={setQty} />
+        <button
+          className="btn-leaf min-h-13 min-w-0 flex-1 flex-col gap-0 px-4 py-2 text-[0.95rem] leading-tight @md:flex-row @md:gap-2 @md:py-3.5 @md:text-base"
+          aria-label={`${label} · ${total}`}
+          disabled={disabled}
+          data-testid={testId}
+          onClick={onAdd}
+        >
+          <span className="text-center @md:hidden">{t.addShort}</span>
+          <span className="hidden @md:inline">{label}</span>
+          <span className="text-sm font-bold whitespace-nowrap tabular-nums @md:text-base">
+            <span className="hidden @md:inline" aria-hidden>
+              ·{" "}
+            </span>
+            {total}
+          </span>
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -1095,7 +1176,7 @@ function CartSheet({
                           </p>
                         );
                       })}
-                      {l.notes && <p className="mt-0.5 text-sm text-st-new italic">“{l.notes}”</p>}
+                      {l.notes && <p className="mt-0.5 text-sm break-words text-st-new italic">“{l.notes}”</p>}
                       <div className="mt-2 flex items-center gap-3">
                         <div className="origin-left scale-90">
                           <Stepper value={l.quantity} onChange={(q) => setCart((c) => c.map((x) => (x.key === l.key ? { ...x, quantity: q } : x)))} />
@@ -1122,10 +1203,10 @@ function CartSheet({
               return (
                 <li key={l.key} className="flex gap-3 py-4">
                   <div className="min-w-0 flex-1">
-                    <p className="font-semibold">{name(base)}</p>
+                    <p className="font-semibold break-words">{name(base)}</p>
                     {opts.length > 0 && <p className="text-sm text-ink-3">{opts.map(name).join(" · ")}</p>}
                     {exs.length > 0 && <p className="text-sm text-ink-3">+ {exs.map((e) => `${e.n > 1 ? `${e.n}× ` : ""}${name(e.x!)}`).join(", ")}</p>}
-                    {l.notes && <p className="mt-0.5 text-sm text-st-new italic">“{l.notes}”</p>}
+                    {l.notes && <p className="mt-0.5 text-sm break-words text-st-new italic">“{l.notes}”</p>}
                     <div className="mt-2 flex items-center gap-3">
                       <div className="origin-left scale-90">
                         <Stepper value={l.quantity} onChange={(q) => setCart((c) => c.map((x) => (x.key === l.key ? { ...x, quantity: q } : x)))} />
@@ -1135,7 +1216,7 @@ function CartSheet({
                       </button>
                     </div>
                   </div>
-                  <p className="font-semibold tabular-nums">{formatCents(unitPrice(l) * l.quantity, lang)}</p>
+                  <p className="shrink-0 font-semibold whitespace-nowrap tabular-nums">{formatCents(unitPrice(l) * l.quantity, lang)}</p>
                 </li>
               );
             })}

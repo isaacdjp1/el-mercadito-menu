@@ -153,13 +153,13 @@ export function OrdersAdmin({
                     <Link href={`/admin/orders/${o.id}`} className="font-display text-lg font-medium tabular-nums hover:text-leaf">
                       #{o.order_number}
                     </Link>
-                    {o.customer_name && <span className="ml-2 text-ink-3">{o.customer_name}</span>}
+                    {o.customer_name && <span className="block max-w-40 truncate text-xs text-ink-3">{o.customer_name}</span>}
                   </td>
-                  <td className="px-4 py-3 text-ink-3 tabular-nums">
+                  <td className="px-4 py-3 whitespace-nowrap text-ink-3 tabular-nums">
                     {clock(o.created_at)}
                     {o.business_date && <span className="block text-[11px] text-ink-4">{shortBusinessDate(o.business_date, lang)}</span>}
                   </td>
-                  <td className="px-4 py-3 font-medium">{o.table_name}</td>
+                  <td className="px-4 py-3 font-medium whitespace-nowrap">{o.table_name}</td>
                   <td className="px-4 py-3">
                     <StatusPill status={o.status} />
                   </td>
@@ -191,7 +191,7 @@ export function OrdersAdmin({
                       )}
                     </div>
                   </td>
-                  <td className={`px-4 py-3 text-right font-semibold tabular-nums ${o.status === "CANCELLED" ? "text-ink-4 line-through" : ""}`}>{formatCents(o.total_cents)}</td>
+                  <td className={`px-4 py-3 text-right font-semibold whitespace-nowrap tabular-nums ${o.status === "CANCELLED" ? "text-ink-4 line-through" : ""}`}>{formatCents(o.total_cents)}</td>
                 </tr>
               ))}
             </tbody>

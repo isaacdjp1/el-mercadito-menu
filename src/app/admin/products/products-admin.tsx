@@ -705,7 +705,7 @@ function PriceCell({ cents, onSave, title }: { cents: number; onSave: (c: number
           setV(toDollars(cents));
           setEditing(true);
         }}
-        className="w-24 rounded-lg px-2 py-1 text-right font-semibold tabular-nums hover:bg-paper hover:ring-1 hover:ring-line"
+        className="min-w-24 rounded-lg px-2 py-1 text-right font-semibold whitespace-nowrap tabular-nums hover:bg-paper hover:ring-1 hover:ring-line"
       >
         {formatCents(cents)}
       </button>

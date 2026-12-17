@@ -65,8 +65,9 @@ body {
 @utility btn-xl {
   @apply px-6 py-4 text-base;
 }
+/* 16 px on phones: iOS Safari zooms the whole page when a smaller field is focused. */
 @utility input {
-  @apply w-full rounded-xl border border-line bg-white px-3.5 py-2.5 text-sm text-ink outline-none transition placeholder:text-ink-4 focus:border-leaf focus:ring-2 focus:ring-leaf/20;
+  @apply w-full rounded-xl border border-line bg-white px-3.5 py-2.5 text-base text-ink sm:text-sm outline-none transition placeholder:text-ink-4 focus:border-leaf focus:ring-2 focus:ring-leaf/20;
 }
 @utility label {
   @apply mb-1.5 block text-xs font-semibold tracking-wide text-ink-3 uppercase;

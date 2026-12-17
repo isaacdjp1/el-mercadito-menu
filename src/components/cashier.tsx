@@ -202,7 +202,7 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
 
   return (
     <Modal open onClose={onClose} title={`${s.cashier.confirm} · #${o.order_number}`}>
-      <div className="grid gap-5 p-6">
+      <div className="grid grid-cols-1 gap-5 p-5 pb-0 sm:p-6 sm:pb-0">
         <div className="flex flex-wrap items-center gap-2 text-sm text-ink-3">
           <span className="font-semibold text-ink">{o.table_name.replace(/^Table/, s.common.table)}</span>
           {o.payment_method_selected && (
@@ -337,9 +337,12 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
 
         <input className="input" placeholder={s.cashier.note} value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
         {error && <p className="rounded-xl bg-st-cancel-bg p-3 text-sm text-st-cancel">{error}</p>}
-        <button className="btn-leaf btn-xl w-full" disabled={busy || tooLow || reasonMissing} onClick={confirm} data-testid="confirm-payment">
-          ✓ {method === "CASH" ? s.cashier.confirmCash(formatCents(due, lang)) : s.cashier.confirmCard(formatCents(due, lang))}
-        </button>
+        {/* Pinned to the bottom of the dialog: the confirm button is always reachable on short screens. */}
+        <div className="sticky bottom-0 z-10 -mx-5 border-t border-line bg-snow/95 px-5 py-3 backdrop-blur sm:-mx-6 sm:px-6">
+          <button className="btn-leaf btn-xl w-full" disabled={busy || tooLow || reasonMissing} onClick={confirm} data-testid="confirm-payment">
+            ✓ {method === "CASH" ? s.cashier.confirmCash(formatCents(due, lang)) : s.cashier.confirmCard(formatCents(due, lang))}
+          </button>
+        </div>
       </div>
     </Modal>
   );
