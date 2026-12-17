@@ -73,6 +73,7 @@ export function toSession(e: Employee): StaffSession {
     // The Boss can do everything; station staff only what the Boss allows.
     can_manage_products: e.role === "ADMIN" || e.can_manage_products !== false,
     can_manage_promotions: e.role === "ADMIN" || !!e.can_manage_promotions,
+    can_edit_prices: e.role === "ADMIN" || !!e.can_edit_prices,
   };
 }
 

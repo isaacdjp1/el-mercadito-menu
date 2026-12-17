@@ -1,6 +1,6 @@
 import "server-only";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import type { Order } from "@/lib/types";
+import type { Order, PaymentSettlement } from "@/lib/types";
 import type { Cond, Db } from "./types";
 import { supabaseEnv } from "../env";
 
@@ -75,6 +75,17 @@ export const supabaseDb: Db = {
       p_note: i.note,
     });
     return check(res) as Order;
+  },
+  async settleOrders(i) {
+    const res = await supabaseAdmin().rpc("settle_orders", {
+      p_request: i.requestId,
+      p_orders: i.orderIds,
+      p_method: i.method,
+      p_received: i.receivedCents,
+      p_employee: i.employeeId,
+      p_note: i.note,
+    });
+    return check(res) as { settlement: PaymentSettlement; duplicate: boolean };
   },
   async refundPayment(orderId, employeeId, reason) {
     const res = await supabaseAdmin().rpc("refund_payment", { p_order: orderId, p_employee: employeeId, p_reason: reason });

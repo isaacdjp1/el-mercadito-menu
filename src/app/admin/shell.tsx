@@ -16,6 +16,7 @@ const NAV: { href: string; key: keyof StaffDict["nav"]; icon: string }[] = [
   { href: "/admin/cashier", key: "cashier", icon: "$" },
   { href: "/admin/time", key: "attendance", icon: "⏱" },
   { href: "/admin/orders", key: "orders", icon: "☰" },
+  { href: "/admin/balances", key: "balances", icon: "Σ" },
   { href: "/admin/tables", key: "tables", icon: "▦" },
   { href: "/admin/products", key: "products", icon: "◈" },
   { href: "/admin/extras", key: "extras", icon: "+" },

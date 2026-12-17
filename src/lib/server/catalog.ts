@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import type { Product, StaffSession, Station } from "@/lib/types";
 import { audit } from "./audit";
+import { changedFields } from "./admin";
 import { db } from "./db";
 import { HttpError } from "./http";
 
@@ -50,6 +51,10 @@ export async function stationCatalog(staff: StaffSession, station: Station) {
   return {
     station,
     canCreate: canEdit,
+    /** Names and descriptions (EN/ES) of every product of this station. */
+    canEditText: canEdit,
+    /** Prices: the Boss, or staff the Boss allowed. */
+    canEditPrices: staff.role === "ADMIN" || staff.can_edit_prices,
     categories: categories.map((c) => ({ id: c.id, name_en: c.name_en, name_es: c.name_es })),
     products: products.map((p) => ({
       ...p,
@@ -59,7 +64,7 @@ export async function stationCatalog(staff: StaffSession, station: Station) {
     /** Option groups used by this station's products: options can be switched on/off here. */
     groups: groups
       .filter((g) => stationGroupIds.has(g.id))
-      .map((g) => ({ ...g, options: options.filter((o) => o.group_id === g.id) })),
+      .map((g) => ({ ...g, options: options.filter((o) => o.group_id === g.id && !o.archived_at) })),
     /** Every group, for linking to a new product (names only). */
     allGroups: groups.map((g) => ({ id: g.id, name_en: g.name_en, name_es: g.name_es, min_select: g.min_select })),
     extras,
@@ -177,6 +182,8 @@ export async function updateStationProduct(staff: StaffSession, id: string, body
   const before = await loadOwnProduct(staff, id);
   if (staff.role !== "ADMIN" && body.station && body.station !== before.station)
     throw new HttpError(403, "You can only manage products of your station", "WRONG_STATION");
+  if (staff.role !== "ADMIN" && !staff.can_edit_prices && body.price_cents !== before.price_cents)
+    throw new HttpError(403, "Price changes need the Boss's permission", "PRICE_FORBIDDEN");
   const groupIds = await checkRefs(body);
   const d = db();
   const [row] = await d.update(
@@ -204,9 +211,116 @@ export async function updateStationProduct(staff: StaffSession, id: string, body
     );
   await audit(staff.id, staff.id, "PRODUCT_UPDATED", {
     product: id,
+    name: row.name_en,
+    changed: changedFields(before as unknown as Record<string, unknown>, row as unknown as Record<string, unknown>),
     before: { name: before.name_en, price_cents: before.price_cents },
     after: { name: row.name_en, price_cents: row.price_cents },
   });
+  return row;
+}
+
+// ───────────────────────────── Text and options (any product of the station) ─
+
+export const productTextSchema = z
+  .object({
+    name_en: z.string().trim().min(1).max(80),
+    name_es: z.string().trim().min(1).max(80),
+    description_en: z.string().trim().max(400).nullable().optional(),
+    description_es: z.string().trim().max(400).nullable().optional(),
+  })
+  .strict();
+
+/**
+ * Names and descriptions in both languages, for any product of the employee's
+ * station (the Boss's menu included). Never the price, category or photo.
+ * Past orders keep their own snapshot of names and prices.
+ */
+export async function updateProductText(staff: StaffSession, id: string, body: z.infer<typeof productTextSchema>) {
+  const d = db();
+  const p = (await d.select("products", { id, archived_at: null }))[0];
+  if (!p) throw new HttpError(404, "Product not found");
+  assertStation(staff, p.station);
+  if (staff.role !== "ADMIN" && !staff.can_manage_products)
+    throw new HttpError(403, "The Boss hasn't allowed you to edit products", "PRODUCTS_FORBIDDEN");
+  const [row] = await d.update("products", { id }, {
+    name_en: body.name_en,
+    name_es: body.name_es,
+    description_en: body.description_en || null,
+    description_es: body.description_es || null,
+    updated_by: staff.id,
+  });
+  const changed = changedFields(p as unknown as Record<string, unknown>, row as unknown as Record<string, unknown>);
+  if (changed.length) await audit(staff.id, staff.id, "PRODUCT_TEXT_UPDATED", { product: id, name: row.name_en, station: p.station, changed });
+  return row;
+}
+
+export const stationOptionSchema = z
+  .object({
+    name_en: z.string().trim().min(1).max(60),
+    name_es: z.string().trim().min(1).max(60),
+    /** Only with the Boss's price permission; otherwise unchanged (new options: $0.00). */
+    price_delta_cents: z.number().int().min(0).max(10000).optional(),
+  })
+  .strict();
+
+/** A group belongs to a station when one of that station's products uses it. */
+async function assertGroupStation(staff: StaffSession, groupId: string) {
+  const d = db();
+  const g = (await d.select("modifier_groups", { id: groupId }))[0];
+  if (!g) throw new HttpError(404, "Option group not found");
+  if (staff.role === "ADMIN") return g;
+  const station = stationFor(staff);
+  const links = await d.select("product_modifier_groups", { group_id: groupId });
+  const products = links.length ? await d.select("products", { id: { in: links.map((l) => l.product_id) }, archived_at: null }) : [];
+  if (!products.some((p) => p.station === station)) throw new HttpError(403, "That option belongs to the other station", "WRONG_STATION");
+  return g;
+}
+
+function assertOptionsAllowed(staff: StaffSession) {
+  if (staff.role !== "ADMIN" && !staff.can_manage_products)
+    throw new HttpError(403, "The Boss hasn't allowed you to manage options", "PRODUCTS_FORBIDDEN");
+}
+
+/** Station staff rename an option (EN/ES); price only with permission. */
+export async function updateStationOption(staff: StaffSession, id: string, body: z.infer<typeof stationOptionSchema>) {
+  assertOptionsAllowed(staff);
+  const d = db();
+  const o = (await d.select("modifier_options", { id }))[0];
+  if (!o) throw new HttpError(404, "Option not found");
+  await assertGroupStation(staff, o.group_id);
+  const priceChange = body.price_delta_cents !== undefined && body.price_delta_cents !== o.price_delta_cents;
+  if (priceChange && staff.role !== "ADMIN" && !staff.can_edit_prices)
+    throw new HttpError(403, "Price changes need the Boss's permission", "PRICE_FORBIDDEN");
+  const [row] = await d.update("modifier_options", { id }, {
+    name_en: body.name_en,
+    name_es: body.name_es,
+    ...(priceChange ? { price_delta_cents: body.price_delta_cents } : {}),
+  });
+  const changed = (["name_en", "name_es", "price_delta_cents"] as const).filter((k) => o[k] !== row[k]).map((k) => (k === "price_delta_cents" ? `${k}: ${o[k]} → ${row[k]}` : k));
+  if (changed.length) await audit(staff.id, staff.id, "OPTION_UPDATED", { option: id, name: row.name_en, changed });
+  return row;
+}
+
+/** Station staff add an option (e.g. a new flavour) to one of their station's groups. */
+export async function addStationOption(staff: StaffSession, groupId: string, body: z.infer<typeof stationOptionSchema>) {
+  assertOptionsAllowed(staff);
+  const g = await assertGroupStation(staff, groupId);
+  const price = body.price_delta_cents ?? 0;
+  if (price !== 0 && staff.role !== "ADMIN" && !staff.can_edit_prices)
+    throw new HttpError(403, "Price changes need the Boss's permission", "PRICE_FORBIDDEN");
+  const d = db();
+  const siblings = await d.select("modifier_options", { group_id: g.id });
+  const [row] = await d.insert("modifier_options", {
+    group_id: g.id,
+    name_en: body.name_en,
+    name_es: body.name_es,
+    price_delta_cents: price,
+    is_default: false,
+    available: true,
+    archived_at: null,
+    sort: siblings.length,
+  });
+  await audit(staff.id, staff.id, "OPTION_ADDED", { option: row.id, group: g.name_en, name: row.name_en, price_delta_cents: price });
   return row;
 }
 

@@ -58,6 +58,7 @@ export const accountCreateSchema = z
     can_reassign: z.boolean().default(false),
     can_manage_products: z.boolean().default(true),
     can_manage_promotions: z.boolean().default(false),
+    can_edit_prices: z.boolean().default(false),
     preferred_language: LANG_ENUM.default("en"),
     access: z.discriminatedUnion("mode", [
       z.object({ mode: z.literal("password"), password: passwordSchema, must_change: z.boolean().default(true) }),
@@ -74,6 +75,7 @@ export const accountPatchSchema = z.object({
   can_reassign: z.boolean().optional(),
   can_manage_products: z.boolean().optional(),
   can_manage_promotions: z.boolean().optional(),
+  can_edit_prices: z.boolean().optional(),
   active: z.boolean().optional(),
   preferred_language: LANG_ENUM.optional(),
 });
@@ -174,6 +176,7 @@ export async function createAccount(actor: StaffSession, body: z.infer<typeof ac
     can_reassign: body.can_reassign,
     can_manage_products: body.can_manage_products,
     can_manage_promotions: body.can_manage_promotions,
+    can_edit_prices: body.can_edit_prices,
     // Role rule, not a toggle: Boss and Barista take counter payments, Kitchen never.
     can_take_payments: takesPayments(body.role),
     preferred_language: body.preferred_language,
@@ -216,7 +219,7 @@ export async function updateAccount(actor: StaffSession, id: string, body: z.inf
     await assertUnique(body.email, body.username, id);
   }
   const fields: Partial<Employee> = {};
-  for (const k of ["full_name", "email", "username", "role", "can_reassign", "can_manage_products", "can_manage_promotions", "active", "preferred_language"] as const)
+  for (const k of ["full_name", "email", "username", "role", "can_reassign", "can_manage_products", "can_manage_promotions", "can_edit_prices", "active", "preferred_language"] as const)
     if (body[k] !== undefined) (fields as Record<string, unknown>)[k] = body[k];
   const role: Role = body.role ?? e.role;
   if (takesPayments(role) !== !!e.can_take_payments) fields.can_take_payments = takesPayments(role);
@@ -239,7 +242,7 @@ export async function updateAccount(actor: StaffSession, id: string, body: z.inf
   if (body.active === false) await endShift(id, actor.id);
   if (body.role && body.role !== e.role) await audit(id, actor.id, "ROLE_CHANGED", { from: e.role, to: body.role });
   if (body.active !== undefined && body.active !== e.active) await audit(id, actor.id, body.active ? "ACTIVATED" : "DEACTIVATED", null);
-  const perms = (["can_reassign", "can_manage_products", "can_manage_promotions"] as const).filter((k) => body[k] !== undefined && body[k] !== e[k]);
+  const perms = (["can_reassign", "can_manage_products", "can_manage_promotions", "can_edit_prices"] as const).filter((k) => body[k] !== undefined && body[k] !== e[k]);
   if (perms.length) await audit(id, actor.id, "PERMISSIONS_CHANGED", Object.fromEntries(perms.map((k) => [k, body[k]])));
   const profile = (["full_name", "email", "username", "preferred_language"] as const).filter((k) => body[k] !== undefined && body[k] !== e[k]);
   if (profile.length) await audit(id, actor.id, "PROFILE_UPDATED", { fields: profile });

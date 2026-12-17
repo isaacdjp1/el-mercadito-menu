@@ -1,10 +1,12 @@
 import "server-only";
 import { z } from "zod";
 import type { Order, StaffSession, Status } from "@/lib/types";
+import { businessDate } from "@/lib/business-date";
 import { db } from "./db";
 import { HttpError } from "./http";
 import { getSettings, PREP_MAX, PREP_MIN, PREP_STEP, validPrepMinutes } from "./settings";
 import { allowedEndpoint, notifyOrder, sendOrderPush } from "./push";
+import { notifyStaff } from "./staff-push";
 
 /**
  * Counter workflow for whole orders (all stations):
@@ -109,8 +111,11 @@ export async function cancelOrderWithReason(staff: StaffSession, orderId: string
     },
   );
   if (!won.length) throw new HttpError(409, "This order just changed. Check it again.", "ORDER_CHANGED");
-  await d.update("station_tickets", { order_id: o.id, status: { in: OPEN } }, { status: "CANCELLED" });
+  const affected = await d.update("station_tickets", { order_id: o.id, status: { in: OPEN } }, { status: "CANCELLED" });
   await d.update("order_items", { order_id: o.id, status: { in: OPEN } }, { status: "CANCELLED" });
+  // The other station hears about it on its devices (whoever cancelled already knows).
+  for (const station of new Set(affected.map((t) => t.station)))
+    if (station !== staff.role) notifyStaff({ station }, { kind: "cancelled", station, order: o.order_number, table: o.table_name });
   await log({ order_id: o.id, employee_id: staff.id, action: "ORDER_CANCELLED", from_status: o.status, to_status: "CANCELLED", details: reason });
   if (paid)
     await log({
@@ -257,3 +262,64 @@ export async function unsubscribeOrderPush(orderId: string, token: string, endpo
   await db().remove("push_subscriptions", { order_id: o.id, endpoint });
   return { subscribed: false };
 }
+
+// ───────────────────────────── Recent orders by table ───────────────────────
+
+/**
+ * Barista "Recent orders" / Boss table balances: today's orders (Toronto
+ * business day) plus anything still unpaid from the last 24 h, each with its
+ * own payment records. The screen groups them by table without merging them.
+ */
+export async function recentBoard(opts: { date?: string } = {}) {
+  const d = db();
+  const today = businessDate();
+  const day = opts.date ?? today;
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const [ofDay, unpaid, tables, employees] = await Promise.all([
+    d.select("orders", { business_date: day }, { order: [{ col: "created_at", asc: false }], limit: 1000 }),
+    day === today ? d.select("orders", { payment_status: "PENDING", created_at: { gte: since } }, { limit: 500 }) : Promise.resolve([] as Order[]),
+    d.select("dining_tables", {}),
+    d.select("employees", {}),
+  ]);
+  const seen = new Set<string>();
+  const orders = [...ofDay, ...unpaid.filter((o) => o.status !== "CANCELLED")].filter((o) => !seen.has(o.id) && !!seen.add(o.id));
+  const ids = orders.map((o) => o.id);
+  const [items, payments] = ids.length
+    ? await Promise.all([d.select("order_items", { order_id: { in: ids } }), d.select("payments", { order_id: { in: ids } })])
+    : [[], []];
+  const who = (id: string | null) => employees.find((e) => e.id === id)?.full_name ?? null;
+  return {
+    businessDate: day,
+    today,
+    orders: orders
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((o) => ({
+        id: o.id,
+        order_number: o.order_number,
+        business_date: o.business_date,
+        created_at: o.created_at,
+        table_id: o.table_id,
+        table_name: o.table_name,
+        table_number: tables.find((t) => t.id === o.table_id)?.number ?? null,
+        customer_name: o.customer_name,
+        status: o.status,
+        payment_status: o.payment_status,
+        payment_method_selected: o.payment_method_selected,
+        subtotal_cents: o.subtotal_cents,
+        tax_cents: o.tax_cents,
+        total_cents: o.total_cents,
+        tax_rate_bps: o.tax_rate_bps,
+        paid_amount_cents: o.paid_amount_cents,
+        paid_method: o.paid_method,
+        paid_at: o.paid_at,
+        items: items
+          .filter((i) => i.order_id === o.id)
+          .sort((a, b) => a.created_at.localeCompare(b.created_at))
+          .map((i) => ({ id: i.id, product_id: i.product_id, extra_id: i.extra_id ?? null, name_en: i.name_en, name_es: i.name_es, quantity: i.quantity, status: i.status, station: i.station, modifiers: i.modifiers, extras: i.extras ?? [], line_total_cents: i.line_total_cents })),
+        payments: payments
+          .filter((p) => p.order_id === o.id)
+          .map((p) => ({ id: p.id, kind: p.kind, method: p.method, amount_cents: p.amount_cents, rounding_cents: p.rounding_cents, tip_cents: p.tip_cents, received_cents: p.received_cents ?? null, settlement_id: p.settlement_id ?? null, recorded_by: who(p.recorded_by), created_at: p.created_at })),
+      })),
+  };
+}
+export type RecentOrder = Awaited<ReturnType<typeof recentBoard>>["orders"][number];

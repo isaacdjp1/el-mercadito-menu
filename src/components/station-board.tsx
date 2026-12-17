@@ -13,6 +13,7 @@ import { useStaffLang } from "@/lib/client/use-lang";
 import { LangSwitch } from "@/app/menu/customer-menu";
 import type { StaffDict } from "@/lib/i18n-staff";
 import { localized, pick } from "@/lib/localized";
+import { RecentOrders } from "@/components/recent-orders";
 import { asPayable, CancelOrderDialog, CounterView, PayBadge, PrepControl, type CounterData } from "@/components/order-controls";
 import { ConfirmPayment } from "@/components/cashier";
 
@@ -45,7 +46,7 @@ export function StationBoard({
   const { process: processAlerts, markOwn, fresh } = alerts;
   const now = useNow(10000);
   const isBar = station === "BARISTA";
-  const [view, setView] = useState<"tickets" | "orders">("tickets");
+  const [view, setView] = useState<"tickets" | "orders" | "recent">("tickets");
   const [menuOpen, setMenuOpen] = useState(false);
   const [soundOpen, setSoundOpen] = useState(false);
   const [counter, setCounter] = useState<CounterData | null>(null);
@@ -162,6 +163,7 @@ export function StationBoard({
                   [
                     ["tickets", L.flow.ticketsView],
                     ["orders", L.flow.ordersView],
+                    ["recent", L.recent.view],
                   ] as const
                 ).map(([k, label]) => (
                   <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)} data-testid={`view-${k}`} className={`min-h-9 rounded-full px-3.5 py-1.5 font-semibold whitespace-nowrap transition sm:px-4 ${view === k ? "bg-snow text-ink" : "text-snow/70"}`}>
@@ -170,7 +172,7 @@ export function StationBoard({
                 ))}
               </div>
             )}
-            <div className={`flex shrink-0 rounded-full bg-snow/10 p-1 text-sm ${isBar && view === "orders" ? "hidden lg:invisible lg:flex" : ""}`}>
+            <div className={`flex shrink-0 rounded-full bg-snow/10 p-1 text-sm ${isBar && view !== "tickets" ? "hidden lg:invisible lg:flex" : ""}`}>
               {(
                 [
                   ["all", B.all],
@@ -239,7 +241,9 @@ export function StationBoard({
 
       {error && <p className="m-5 rounded-xl bg-st-cancel-bg p-3 text-sm text-st-cancel">{error}</p>}
 
-      {isBar && view === "orders" ? (
+      {isBar && view === "recent" ? (
+        <RecentOrders staff={staff} realtime={realtime} toast={showToast} />
+      ) : isBar && view === "orders" ? (
         <CounterView data={counter} staff={staff} reload={load} toast={showToast} />
       ) : (
       <>

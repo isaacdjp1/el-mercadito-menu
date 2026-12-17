@@ -5,7 +5,7 @@ import { realtimeConfig } from "@/lib/server/env";
 import { StationBoard } from "@/components/station-board";
 import { StaffLangProvider } from "@/lib/client/use-lang";
 
-export const metadata: Metadata = { title: "Barista" };
+export const metadata: Metadata = { title: "Barista", manifest: "/api/manifest/barista", appleWebApp: { capable: true, title: "Barista" } };
 
 export default async function BaristaPage() {
   const staff = await pageGuard("/barista", ["BARISTA"]);

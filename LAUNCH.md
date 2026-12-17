@@ -37,6 +37,22 @@ Demo data is reset to a clean state (6 accounts, 6 tables, menu, no orders, paym
   code that uses it was deployed (verified byte-for-byte; `employee_sound_settings` with RLS, 8 columns,
   6 checks, no browser privileges; private bucket `staff-sounds`, 3 MB, MP3 only; every table still has RLS;
   data intact: 6 orders, 0 payments, 4 employees, 38 products, 41 activity rows).
+- [x] Migration 11 `supabase/migrations/20261224000000_daily_numbers_settlements_staff_push.sql` applied
+  2026-12-16 before the code that uses it was deployed, after an in-database backup of the touched tables
+  (private schema `backup_20261224`: modifier options/groups/links, products, categories, orders, employee
+  permissions; RLS on). Verified byte-for-byte (SHA-256 c9f934ee…); data intact (6 orders with their numbers
+  and totals, 0 payments, 4 employees, 38 products); business date 2026-12-16 backfilled, counter at #106
+  (next order today #107, tomorrow #101); old global unique replaced by (business_date, order_number);
+  `daily_order_counters`, `payment_settlements`, `staff_push_subscriptions` with RLS and no browser access;
+  `settle_orders` / `place_order` not callable by browsers; Regular Milk free + 3.25% / Oat / Almond / Soy
+  +$0.50; optional "Coffee flavour" (7 options, $0.00) on Latte, Cappuccino, Flat White, Mocha, Macchiato,
+  Cortado; Latte order Temperature > Flavour > Milk > Coffee; Spanish name/description fixes; nobody can
+  change prices until the Boss allows it. The backup schema can be dropped after the restaurant review:
+  `drop schema backup_20261224 cascade;`
+- [ ] Staff devices: each Barista / Kitchen phone → ☰ → sound → "Notifications on this device" (iPhone: from
+  the Home Screen app). Delivery to a real phone must be checked on the device itself.
+- [ ] Boss: price modifiers/flavours as wanted in Admin → Menu; grant "Can change prices" only to whom it
+  should apply.
 - [x] One-time setup code issued 2026-12-16, valid until 2026-12-30: only its hash is in the database; the
   code is in the owner's private file `.data/SETUP-CODE-el-mercadito-menu.txt` (delete it after the setup).
   Re-issue if needed: `npm run setup:code` (infrastructure).

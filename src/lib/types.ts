@@ -51,6 +51,8 @@ export interface Employee {
   preferred_language: Lang;
   /** Station staff: may create and edit products for their own station (Boss can switch it off). */
   can_manage_products: boolean;
+  /** Station staff may change prices only when the Boss allows it. */
+  can_edit_prices: boolean;
   /** May create and edit promotions (Boss grants it; station staff only for their station). */
   can_manage_promotions: boolean;
   /** 1 or 2 for the two Boss accounts created by the initial setup (protected); null for everyone else. */
@@ -178,6 +180,8 @@ export interface ModifierOption {
   is_default: boolean;
   available: boolean;
   sort: number;
+  /** Archived options are hidden from the menu; past orders keep their snapshot. */
+  archived_at?: string | null;
 }
 
 export interface ProductModifierGroup {
@@ -241,7 +245,10 @@ export interface ItemPromotion {
 
 export interface Order {
   id: string;
+  /** Daily number shown to everyone: restarts at #101 each business day (Toronto). */
   order_number: number;
+  /** YYYY-MM-DD business day (America/Toronto) the number belongs to. */
+  business_date: string;
   table_id: string;
   table_name: string;
   status: Status;
@@ -441,6 +448,38 @@ export interface Payment {
   created_at: string;
   /** Cash actually handed over (change = received − amount). Card: the amount charged. */
   received_cents?: number | null;
+  /** Set when the order was paid together with others in one table settlement. */
+  settlement_id?: string | null;
+}
+
+/** Several orders of a table paid together at the counter (each keeps its own payment row). */
+export interface PaymentSettlement {
+  id: string;
+  client_request_id: string;
+  method: PayMethod;
+  order_ids: string[];
+  subtotal_cents: number;
+  tax_cents: number;
+  rounding_cents: number;
+  total_cents: number;
+  received_cents: number;
+  recorded_by: string;
+  note: string | null;
+  created_at: string;
+}
+
+/** A Barista / Kitchen / Boss device registered for lock-screen notifications (server only). */
+export interface StaffPushSubscriptionRow {
+  id: string;
+  employee_id: string;
+  station: Station;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  lang: Lang;
+  created_at: string;
+  last_sent_at: string | null;
+  failures: number;
 }
 
 /** One employee's own notification sound and volume (server only). */
@@ -487,6 +526,8 @@ export interface TableRow {
   push_subscriptions: PushSubscriptionRow;
   push_config: PushConfig;
   employee_sound_settings: EmployeeSoundSettings;
+  payment_settlements: PaymentSettlement;
+  staff_push_subscriptions: StaffPushSubscriptionRow;
 }
 export type TableName = keyof TableRow;
 
@@ -549,5 +590,7 @@ export interface StaffSession {
   must_change_password: boolean;
   preferred_language: Lang;
   can_manage_products: boolean;
+  /** Station staff may change prices only when the Boss allows it. */
+  can_edit_prices: boolean;
   can_manage_promotions: boolean;
 }

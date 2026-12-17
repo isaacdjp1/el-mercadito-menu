@@ -213,8 +213,9 @@ export function ProductsAdmin() {
                 </div>
                 <ul className="mt-3 flex flex-wrap gap-1.5">
                   {g.options.map((o) => (
-                    <li key={o.id} className={`rounded-full px-2.5 py-1 text-xs ${o.available ? "bg-paper" : "bg-st-cancel-bg text-st-cancel line-through"}`}>
+                    <li key={o.id} className={`rounded-full px-2.5 py-1 text-xs ${o.archived_at ? "bg-paper text-ink-4 italic" : o.available ? "bg-paper" : "bg-st-cancel-bg text-st-cancel line-through"}`}>
                       {o.name_en}
+                      {o.archived_at && " (archived)"}
                       {o.price_delta_cents > 0 && ` +${formatCents(o.price_delta_cents)}`}
                       {o.is_default && " ★"}
                     </li>
@@ -439,7 +440,7 @@ function ProductEditor({
                   className={`rounded-full border px-3 py-1.5 text-sm ${on ? "border-leaf bg-leaf-l font-semibold text-leaf-dp" : "border-line bg-white"}`}
                 >
                   {on ? "✓ " : ""}
-                  {g.name_en} <span className="text-xs opacity-60">({g.options.map((o) => o.name_en).join("/")})</span>
+                  {g.name_en} <span className="text-xs opacity-60">({g.options.filter((o) => !o.archived_at).map((o) => o.name_en).join("/")})</span>
                 </button>
               );
             })}
@@ -454,7 +455,7 @@ function ProductEditor({
                 return (
                   <div key={pg.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
                     <span className="font-semibold">{full.name_en}:</span>
-                    {full.options.map((o) => (
+                    {full.options.filter((o) => !o.archived_at).map((o) => (
                       <label key={o.id} className="flex items-center gap-1">
                         <input
                           type="checkbox"
@@ -572,7 +573,7 @@ function GroupEditor({
 }) {
   const [f, setF] = useState(g);
   const [opts, setOpts] = useState(
-    (g.options ?? []).map((o) => ({ id: o.id as string | undefined, name_en: o.name_en, name_es: o.name_es, price: toDollars(o.price_delta_cents), is_default: o.is_default, available: o.available })),
+    (g.options ?? []).map((o) => ({ id: o.id as string | undefined, name_en: o.name_en, name_es: o.name_es, price: toDollars(o.price_delta_cents), is_default: o.is_default, available: o.available, archived: !!o.archived_at })),
   );
   const kinds: ModifierKind[] = ["size", "milk", "temperature", "extra", "choice"];
   return (
@@ -589,7 +590,7 @@ function GroupEditor({
             max_select: f.max_select,
             none_label_en: (f.min_select ?? 0) === 0 ? f.none_label_en || null : null,
             none_label_es: (f.min_select ?? 0) === 0 ? f.none_label_es || null : null,
-            options: opts.map((o) => ({ id: o.id, name_en: o.name_en, name_es: o.name_es, price_delta_cents: toCents(o.price), is_default: o.is_default, available: o.available })),
+            options: opts.map((o) => ({ id: o.id, name_en: o.name_en, name_es: o.name_es, price_delta_cents: toCents(o.price), is_default: o.is_default, available: o.available, archived: o.archived })),
           });
         }}
       >
@@ -639,7 +640,12 @@ function GroupEditor({
           <span className="label">Options</span>
           <div className="grid gap-2">
             {opts.map((o, i) => (
-              <div key={i} className="grid grid-cols-[1fr_1fr_90px_auto_auto_auto] items-center gap-2">
+              <div
+                key={i}
+                className={`grid grid-cols-2 items-center gap-2 rounded-xl sm:grid-cols-[1fr_1fr_90px_auto_auto_auto] ${o.archived ? "bg-paper p-2 opacity-70" : ""}`}
+                data-testid="group-option"
+                data-archived={o.archived ? "true" : "false"}
+              >
                 <input className="input" placeholder="English" required value={o.name_en} onChange={(e) => setOpts(opts.map((x, j) => (j === i ? { ...x, name_en: e.target.value } : x)))} />
                 <input className="input" placeholder="Español" required value={o.name_es} onChange={(e) => setOpts(opts.map((x, j) => (j === i ? { ...x, name_es: e.target.value } : x)))} />
                 <input className="input tabular-nums" placeholder="+0.00" value={o.price} onChange={(e) => setOpts(opts.map((x, j) => (j === i ? { ...x, price: e.target.value } : x)))} />
@@ -649,13 +655,24 @@ function GroupEditor({
                 <label className="flex items-center gap-1 text-xs">
                   <input type="checkbox" checked={o.available} onChange={(e) => setOpts(opts.map((x, j) => (j === i ? { ...x, available: e.target.checked } : x)))} /> in stock
                 </label>
-                <button type="button" className="px-2 text-ink-4 hover:text-st-cancel" onClick={() => setOpts(opts.filter((_, j) => j !== i))} aria-label="Remove option">
-                  ✕
-                </button>
+                {o.id ? (
+                  <button
+                    type="button"
+                    className={`rounded-lg px-2 py-1 text-xs font-semibold ${o.archived ? "text-leaf" : "text-ink-3 hover:text-st-cancel"}`}
+                    onClick={() => setOpts(opts.map((x, j) => (j === i ? { ...x, archived: !x.archived, is_default: x.archived ? x.is_default : false } : x)))}
+                    title={o.archived ? "Back on the menu" : "Hidden from the menu; past orders keep it"}
+                  >
+                    {o.archived ? "↺ Reactivate" : "Archive"}
+                  </button>
+                ) : (
+                  <button type="button" className="px-2 text-ink-4 hover:text-st-cancel" onClick={() => setOpts(opts.filter((_, j) => j !== i))} aria-label="Remove option">
+                    ✕
+                  </button>
+                )}
               </div>
             ))}
           </div>
-          <button type="button" className="btn-ghost btn-sm mt-3" onClick={() => setOpts([...opts, { id: undefined, name_en: "", name_es: "", price: "0.00", is_default: false, available: true }])}>
+          <button type="button" className="btn-ghost btn-sm mt-3" onClick={() => setOpts([...opts, { id: undefined, name_en: "", name_es: "", price: "0.00", is_default: false, available: true, archived: false }])}>
             + Add option
           </button>
         </div>

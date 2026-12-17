@@ -4,7 +4,7 @@ import { handle } from "@/lib/server/http";
 
 export async function POST(req: Request) {
   return handle(async () => {
-    await requireStaff(["ADMIN"]);
-    return { result: await upsertGroup(null, groupSchema.parse(await req.json())) };
+    const staff = await requireStaff(["ADMIN"]);
+    return { result: await upsertGroup(null, groupSchema.parse(await req.json()), staff) };
   });
 }

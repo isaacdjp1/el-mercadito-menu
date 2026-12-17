@@ -10,6 +10,7 @@ import { PageHeader } from "../../shell";
 import { ConfirmPayment, MethodBadge, RefundDialog } from "@/components/cashier";
 import { useStaffLang } from "@/lib/client/use-lang";
 import { localized } from "@/lib/localized";
+import { shortBusinessDate } from "@/lib/business-date";
 
 interface Detail {
   order: Order;
@@ -49,7 +50,7 @@ export function OrderDetail({ id, realtime, staff }: { id: string; realtime: Rea
         {O.back}
       </Link>
       <PageHeader
-        eyebrow={`${o.table_name.replace(/^Table/, L.common.table)} · ${new Date(o.created_at).toLocaleString(lang === "es" ? "es-MX" : "en-CA", { timeZone: "America/Toronto", dateStyle: "medium", timeStyle: "short" })}`}
+        eyebrow={`${o.table_name.replace(/^Table/, L.common.table)} · ${L.recent.businessDay} ${o.business_date ? shortBusinessDate(o.business_date, lang) : "—"} · ${new Date(o.created_at).toLocaleString(lang === "es" ? "es-MX" : "en-CA", { timeZone: "America/Toronto", dateStyle: "medium", timeStyle: "short" })}`}
         title={O.title(o.order_number)}
         actions={
           <>

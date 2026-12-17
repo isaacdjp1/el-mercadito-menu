@@ -7,6 +7,7 @@ import { allocateCents, isPromoLive, promoBundlePrice } from "@/lib/promo";
 import { randomUUID } from "node:crypto";
 import { getSettings } from "./settings";
 import { notifyOrder } from "./push";
+import { notifyStaff } from "./staff-push";
 import { cancelOrderWithReason } from "./order-flow";
 import type {
   ModifierGroup,
@@ -273,7 +274,10 @@ export async function placeOrder(body: PlaceOrderBody) {
     },
     items,
   });
-  return { orderId: order.id, orderNumber: order.order_number, token: order.public_token, duplicate };
+  if (!duplicate)
+    for (const station of new Set(items.map((i) => i.station)))
+      notifyStaff({ station }, { kind: "new", station, order: order.order_number, table: table.name });
+  return { orderId: order.id, orderNumber: order.order_number, businessDate: order.business_date, token: order.public_token, duplicate };
 }
 
 /**
@@ -301,6 +305,7 @@ export function chooseModifiers(
     const link = o && productLinks.find((l) => l.group_id === o.group_id);
     if (!o || !link || (link.excluded_option_ids ?? []).includes(o.id))
       throw new HttpError(400, `Invalid option for ${p.name_en}`, "BAD_OPTION");
+    if (o.archived_at) throw new HttpError(409, `${o.name_en} is no longer offered`, "OPTION_UNAVAILABLE");
     if (!o.available) throw new HttpError(409, `${o.name_en} is unavailable today`, "OPTION_UNAVAILABLE");
     return o;
   });
@@ -517,6 +522,10 @@ export async function ticketAction(
     if (!target || (target.role !== STATION_ROLE[t.station] && target.role !== "ADMIN"))
       throw new HttpError(400, "Pick an active employee of this station");
     await d.update("station_tickets", { id: t.id }, { assigned_employee_id: target.id });
+    if (target.id !== staff.id) {
+      const o = (await d.select("orders", { id: t.order_id }))[0];
+      if (o) notifyStaff({ employeeId: target.id }, { kind: "assigned", station: t.station, order: o.order_number, table: o.table_name });
+    }
     await log({
       order_id: t.order_id,
       ticket_id: t.id,
@@ -648,6 +657,7 @@ async function recomputeOrder(orderId: string, employeeId: string | null) {
   if (!won.length) return;
   await log({ order_id: orderId, employee_id: employeeId, action: `ORDER_${next}`, from_status: order.status, to_status: next });
   if (order.status === "NEW" && rank[next] >= rank.ACCEPTED) notifyOrder(orderId, next === "READY" ? "ready" : "accepted");
+  else if (next === "PREPARING") notifyOrder(orderId, "preparing");
   else if (next === "READY") notifyOrder(orderId, "ready");
   else if (next === "COMPLETED") notifyOrder(orderId, "completed");
 }

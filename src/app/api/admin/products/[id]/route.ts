@@ -4,8 +4,8 @@ import { handle } from "@/lib/server/http";
 
 export async function PATCH(req: Request, ctx: RouteContext<"/api/admin/products/[id]">) {
   return handle(async () => {
-    await requireStaff(["ADMIN"]);
-    return { result: await upsertProduct((await ctx.params).id, productSchema.parse(await req.json())) };
+    const staff = await requireStaff(["ADMIN"]);
+    return { result: await upsertProduct((await ctx.params).id, productSchema.parse(await req.json()), staff) };
   });
 }
 

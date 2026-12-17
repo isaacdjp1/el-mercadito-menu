@@ -1,4 +1,5 @@
 import "server-only";
+import { audit } from "./audit";
 import { z } from "zod";
 import type { Employee, Order, Role, StaffSession, Station, Status } from "@/lib/types";
 import { db } from "./db";
@@ -98,14 +99,15 @@ export const productSchema = z.object({
   group_links: z.array(z.object({ group_id: z.string(), excluded_option_ids: z.array(z.string()).max(30) })).optional(),
 });
 
-export async function upsertProduct(id: string | null, body: z.infer<typeof productSchema>) {
+export async function upsertProduct(id: string | null, body: z.infer<typeof productSchema>, actor?: StaffSession) {
   const d = db();
   const { group_ids: ids, group_links, ...fields } = body;
   // group_links alone (with exclusions) is enough; group_ids keeps working for older clients.
   const group_ids = ids ?? group_links?.map((l) => l.group_id);
   let productId = id;
+  const before = id ? (await d.select("products", { id }))[0] : undefined;
   if (id) {
-    const rows = await d.update("products", { id }, fields);
+    const rows = await d.update("products", { id }, actor ? { ...fields, updated_by: actor.id } : fields);
     if (!rows.length) throw new HttpError(404, "Product not found");
   } else {
     const siblings = await d.select("products", { category_id: body.category_id });
@@ -124,7 +126,18 @@ export async function upsertProduct(id: string | null, body: z.infer<typeof prod
         })),
       );
   }
-  return (await d.select("products", { id: productId! }))[0];
+  const after = (await d.select("products", { id: productId! }))[0];
+  if (actor) await audit(actor.id, actor.id, id ? "PRODUCT_UPDATED" : "PRODUCT_CREATED", { product: productId, name: after.name_en, changed: changedFields(before as unknown as Record<string, unknown> | undefined, after as unknown as Record<string, unknown>) });
+  return after;
+}
+
+/** Which product fields changed (names only; old → new for price and availability). */
+export function changedFields(before: Record<string, unknown> | undefined, after: Record<string, unknown>) {
+  const keys = ["name_en", "name_es", "description_en", "description_es", "price_cents", "category_id", "image_url", "available", "station", "popular"];
+  if (!before) return keys.filter((k) => after[k] !== undefined && after[k] !== null);
+  return keys
+    .filter((k) => (before[k] ?? null) !== (after[k] ?? null))
+    .map((k) => (k === "price_cents" || k === "available" ? `${k}: ${String(before[k])} → ${String(after[k])}` : k));
 }
 
 /**
@@ -259,12 +272,14 @@ export const groupSchema = z.object({
         price_delta_cents: z.number().int().min(0).max(10000),
         is_default: z.boolean().optional(),
         available: z.boolean().optional(),
+        /** Archived options leave the menu but stay listed here, ready to reactivate. */
+        archived: z.boolean().optional(),
       }),
     )
     .min(1),
 });
 
-export async function upsertGroup(id: string | null, body: z.infer<typeof groupSchema>) {
+export async function upsertGroup(id: string | null, body: z.infer<typeof groupSchema>, actor?: StaffSession) {
   const d = db();
   if (body.min_select > body.max_select) throw new HttpError(400, "Minimum cannot exceed maximum");
   const { options, ...rest } = body;
@@ -277,19 +292,34 @@ export async function upsertGroup(id: string | null, body: z.infer<typeof groupS
   }
   const existing = await d.select("modifier_options", { group_id: groupId! });
   const keep = new Set(options.filter((o) => o.id).map((o) => o.id));
-  // Orders store a snapshot of chosen options, so removed options can go.
-  for (const o of existing.filter((x) => !keep.has(x.id))) await d.remove("modifier_options", { id: o.id });
+  const now = new Date().toISOString();
+  // Options left out are archived, not deleted: they can be reactivated, and
+  // past orders keep their own snapshot either way.
+  for (const o of existing.filter((x) => !keep.has(x.id) && !x.archived_at))
+    await d.update("modifier_options", { id: o.id }, { archived_at: now, is_default: false });
   for (const [i, o] of options.entries()) {
+    const prev = o.id ? existing.find((x) => x.id === o.id) : undefined;
     const row = {
       name_en: o.name_en,
       name_es: o.name_es,
       price_delta_cents: o.price_delta_cents,
-      is_default: !!o.is_default,
+      is_default: !o.archived && !!o.is_default,
       available: o.available ?? true,
+      archived_at: o.archived ? (prev?.archived_at ?? now) : null,
       sort: i,
     };
-    if (o.id && existing.some((x) => x.id === o.id)) await d.update("modifier_options", { id: o.id }, row);
+    if (prev) await d.update("modifier_options", { id: prev.id }, row);
     else await d.insert("modifier_options", { ...row, group_id: groupId! });
+  }
+  if (actor) {
+    const changes = options.flatMap((o) => {
+      const prev = o.id ? existing.find((x) => x.id === o.id) : undefined;
+      if (!prev) return [`added ${o.name_en}`];
+      const diff = (["name_en", "name_es", "price_delta_cents", "available"] as const).filter((k) => (o[k] ?? (k === "available" ? true : undefined)) !== prev[k]);
+      if (!!o.archived !== !!prev.archived_at) diff.push(o.archived ? ("archived" as never) : ("reactivated" as never));
+      return diff.length ? [`${prev.name_en}: ${diff.join(", ")}`] : [];
+    });
+    await audit(actor.id, actor.id, id ? "MODIFIER_GROUP_UPDATED" : "MODIFIER_GROUP_CREATED", { group: groupId, name: body.name_en, changes });
   }
   return groupId;
 }
@@ -322,6 +352,8 @@ export const orderFilterSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   payment: z.enum(["PENDING", "PAID", "REFUNDED", "CANCELLED"]).optional(),
   method: z.enum(["CASH", "CARD"]).optional(),
+  /** Daily order number (#101…): unique within the chosen business day. */
+  number: z.string().regex(/^#?\d{1,6}$/).optional(),
 });
 
 export async function listOrders(f: z.infer<typeof orderFilterSchema>) {
@@ -352,6 +384,7 @@ export async function listOrders(f: z.infer<typeof orderFilterSchema>) {
       ])
     : [[], []];
   if (f.method) orders = orders.filter((o) => (o.paid_method ?? o.payment_method_selected) === f.method);
+  if (f.number) orders = orders.filter((o) => o.order_number === Number(f.number!.replace("#", "")));
   if (f.station) orders = orders.filter((o) => tickets.some((t) => t.order_id === o.id && t.station === f.station));
   if (f.employee) {
     const touched = new Set(acts.map((a) => a.order_id));

@@ -8,6 +8,7 @@ import { api, clock, useLive } from "@/lib/client/hooks";
 import { Empty, StationBadge, StatusPill } from "@/components/ui";
 import { PageHeader } from "../shell";
 import { useStaffLang } from "@/lib/client/use-lang";
+import { shortBusinessDate } from "@/lib/business-date";
 
 type Row = Order & { tickets: { id: string; station: Station; status: Status; assigned_employee_id: string | null }[] };
 
@@ -30,7 +31,7 @@ export function OrdersAdmin({
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const names = Object.fromEntries(employees.map((e) => [e.id, e.name]));
-  const { s: L } = useStaffLang();
+  const { lang, s: L } = useStaffLang();
 
   const load = useCallback(async () => {
     try {
@@ -54,10 +55,14 @@ export function OrdersAdmin({
     <>
       <PageHeader eyebrow={rows ? `${rows.length} orders · ${formatCents(total)}` : "Loading…"} title="Orders" />
 
-      <div className="card mb-6 grid gap-3 p-4 sm:grid-cols-3 xl:grid-cols-8">
+      <div className="card mb-6 grid gap-3 p-4 sm:grid-cols-3 xl:grid-cols-9">
         <label>
           <span className="label">Date</span>
           <input type="date" className="input" value={f.date ?? ""} onChange={(e) => set("date", e.target.value)} />
+        </label>
+        <label>
+          <span className="label">#</span>
+          <input className="input tabular-nums" inputMode="numeric" placeholder="101" value={f.number ?? ""} onChange={(e) => set("number", e.target.value.replace(/[^0-9]/g, ""))} data-testid="order-number-filter" />
         </label>
         <label>
           <span className="label">Status</span>
@@ -150,7 +155,10 @@ export function OrdersAdmin({
                     </Link>
                     {o.customer_name && <span className="ml-2 text-ink-3">{o.customer_name}</span>}
                   </td>
-                  <td className="px-4 py-3 text-ink-3 tabular-nums">{clock(o.created_at)}</td>
+                  <td className="px-4 py-3 text-ink-3 tabular-nums">
+                    {clock(o.created_at)}
+                    {o.business_date && <span className="block text-[11px] text-ink-4">{shortBusinessDate(o.business_date, lang)}</span>}
+                  </td>
                   <td className="px-4 py-3 font-medium">{o.table_name}</td>
                   <td className="px-4 py-3">
                     <StatusPill status={o.status} />

@@ -19,7 +19,7 @@ import { etaOf, readyClock } from "@/lib/eta";
  * - Expired subscriptions (404/410) are deleted; repeated failures too.
  */
 
-export type PushEvent = "subscribed" | "accepted" | "cancelled" | "estimate" | "ready" | "completed";
+export type PushEvent = "subscribed" | "accepted" | "preparing" | "cancelled" | "estimate" | "ready" | "completed";
 
 const PUSH_HOSTS = [
   /^fcm\.googleapis\.com$/,
@@ -91,8 +91,12 @@ export function pushMessage(ev: PushEvent, o: Order, lang: Lang) {
   switch (ev) {
     case "subscribed":
       return es
-        ? { title: `Pedido #${n}`, body: "Notificaciones activadas. Te avisaremos cuando sea aceptado y cuando esté listo." }
-        : { title: `Order #${n}`, body: "Notifications are on. We'll let you know when it's accepted and when it's ready." };
+        ? { title: `Pedido #${n} recibido`, body: "Notificaciones activadas. Te avisaremos cuando sea aceptado, cuando empiece la preparación y cuando esté listo." }
+        : { title: `Order #${n} received`, body: "Notifications are on. We'll let you know when it's accepted, when preparation starts and when it's ready." };
+    case "preparing":
+      return es
+        ? { title: `Pedido #${n} en preparación`, body: at ? `Estamos preparando tu pedido. Hora estimada: ${at}` : "Estamos preparando tu pedido." }
+        : { title: `Order #${n} is being prepared`, body: at ? `We're preparing your order. Expected ready time: ${at}.` : "We're preparing your order." };
     case "accepted":
       return es
         ? { title: `Pedido #${n} aceptado`, body: at ? `Tiempo estimado: ${o.prep_minutes} min. Hora estimada de entrega: ${at}` : "Tu pedido fue aceptado." }
@@ -111,6 +115,23 @@ export function pushMessage(ev: PushEvent, o: Order, lang: Lang) {
       return es
         ? { title: `Pedido #${n} cancelado`, body: "Tu pedido fue cancelado. Pregunta en el mostrador si tienes dudas." }
         : { title: `Order #${n} cancelled`, body: "Your order was cancelled. Please ask at the counter if you have questions." };
+  }
+}
+
+/** One push to one subscription: "ok", "gone" (expired: delete it) or "fail" (try again later). */
+export async function pushTo(sub: { endpoint: string; p256dh: string; auth: string }, payload: string, urgency: "normal" | "high" = "normal") {
+  const keys = await vapidKeys();
+  try {
+    await sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, payload, {
+      vapidDetails: { subject: subject(), publicKey: keys.publicKey, privateKey: keys.privateKey },
+      TTL: 3600,
+      urgency,
+      timeout: 8000,
+    });
+    return "ok" as const;
+  } catch (e) {
+    const status = (e as { statusCode?: number }).statusCode;
+    return status === 404 || status === 410 ? ("gone" as const) : ("fail" as const);
   }
 }
 

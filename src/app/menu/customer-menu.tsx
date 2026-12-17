@@ -8,7 +8,10 @@ import { computeTotals } from "@/lib/pricing";
 import { api, useLive } from "@/lib/client/hooks";
 import { Modal, Spinner, Wordmark } from "@/components/ui";
 import { SocialLinks } from "@/components/social-links";
-import { useLang } from "@/lib/client/use-lang";
+import { useLang, useLangChosen } from "@/lib/client/use-lang";
+import { rememberOrder } from "@/lib/client/active-orders";
+import { MyOrdersButton } from "@/components/my-orders";
+import { WelcomeScreen } from "@/components/welcome";
 
 type Product = MenuData["categories"][number]["products"][number];
 type Extra = MenuData["extras"][number];
@@ -53,6 +56,7 @@ export function CustomerMenu({
   realtime: RealtimeConfig;
 }) {
   const { lang, setLang, t } = useLang();
+  const langChosen = useLangChosen();
   const router = useRouter();
   const cartKey = `em_cart_${tableCode}`;
   const [menu, setMenu] = useState(initialMenu);
@@ -426,6 +430,9 @@ export function CustomerMenu({
         />
       )}
 
+      {!cartOpen && <MyOrdersButton lang={lang} raised={count > 0} />}
+      {!langChosen && <WelcomeScreen onChoose={setLang} />}
+
       <CartSheet
         open={cartOpen}
         onClose={() => setCartOpen(false)}
@@ -444,6 +451,7 @@ export function CustomerMenu({
         onPlaced={(r) => {
           setCart([]);
           localStorage.removeItem(cartKey);
+          rememberOrder({ id: r.orderId, token: r.token, number: r.orderNumber, table: tableCode, label: String(tableNumber) });
           router.push(`/order/${r.orderId}?token=${encodeURIComponent(r.token)}&table=${encodeURIComponent(tableCode)}`);
         }}
       />
@@ -1008,7 +1016,7 @@ function CartSheet({
   taxBps: number;
   taxLabel: string;
   tableCode: string;
-  onPlaced: (r: { orderId: string; token: string }) => void;
+  onPlaced: (r: { orderId: string; token: string; orderNumber: number }) => void;
   onFailed: () => void;
 }) {
   const { t } = useLang();
@@ -1032,7 +1040,7 @@ function CartSheet({
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ orderId: string; token: string }>("/api/orders", {
+      const r = await api<{ orderId: string; token: string; orderNumber: number }>("/api/orders", {
         method: "POST",
         json: {
           tableCode,

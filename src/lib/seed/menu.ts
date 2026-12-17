@@ -42,13 +42,32 @@ export const seedGroups: SeedGroup[] = [
     kind: "milk",
     min_select: 1,
     max_select: 1,
-    // Owner request 2026-12-19: four milks. Oat keeps its published +$0.50;
-    // almond and soy start at $0.00 until the Boss sets a surcharge.
+    // Owner request 2026-12-16 (pre-launch): Regular Milk at no charge; every
+    // other milk +$0.50 (the Boss can change these prices).
     options: [
-      { en: "3.25% Milk", es: "Leche 3.25%", default: true },
+      { en: "Regular Milk", es: "Leche regular", default: true },
+      { en: "3.25% Milk", es: "Leche entera 3.25%", delta: 50 },
       { en: "Oat Milk", es: "Leche de avena", delta: 50 },
-      { en: "Almond Milk", es: "Leche de almendra" },
-      { en: "Soy Milk", es: "Leche de soya" },
+      { en: "Almond Milk", es: "Leche de almendra", delta: 50 },
+      { en: "Soy Milk", es: "Leche de soya", delta: 50 },
+    ],
+  },
+  {
+    // Owner request 2026-12-16: optional flavours for espresso drinks, one at most.
+    key: "coffee-flavour",
+    name_en: "Coffee flavour",
+    name_es: "Sabor del café",
+    kind: "choice",
+    min_select: 0,
+    max_select: 1,
+    options: [
+      { en: "Hazelnut", es: "Avellana" },
+      { en: "Vanilla", es: "Vainilla" },
+      { en: "Caramel", es: "Caramelo" },
+      { en: "Pistachio", es: "Pistacho" },
+      { en: "Banana", es: "Banano" },
+      { en: "Sugar-Free Caramel", es: "Caramelo sin azúcar" },
+      { en: "Salted Caramel", es: "Caramelo salado" },
     ],
   },
   {
@@ -226,7 +245,8 @@ export interface SeedCategory {
   products: SeedProduct[];
 }
 
-const coffeeMilk = ["coffee", "temperature", "milk"];
+// Customer order: Temperature → Flavour → Milk → Coffee (regular/decaf).
+const coffeeMilk = ["temperature", "coffee-flavour", "milk", "coffee"];
 
 export const seedMenu: SeedCategory[] = [
   {
@@ -243,13 +263,13 @@ export const seedMenu: SeedCategory[] = [
         desc_en:
           "Two eggs cooked to your liking, served with sourdough toast, home fries and your choice of bacon or sausage.",
         desc_es:
-          "Dos huevos como los quieras, con pan de masa madre, papas caseras y tocino o salchicha, a elegir.",
+          "Dos huevos como los quieras, con pan tostado de masa madre, papas caseras y tocino o salchicha, a elegir.",
         price: 1250,
         groups: ["meat", "eggs", "bread", "side"],
       },
       {
         en: "Colombian",
-        es: "Colombian",
+        es: "Colombiano",
         desc_en:
           "Two arepas (corn dough stuffed with cheese), chorizo, and two eggs cooked perico-style (sautéed with onions and tomatoes).",
         desc_es:
@@ -259,11 +279,11 @@ export const seedMenu: SeedCategory[] = [
       },
       {
         en: "Smashed Avocado",
-        es: "Smashed Avocado",
+        es: "Tostada de aguacate",
         desc_en:
           "Smashed avocado and two eggs on sourdough with tomato, goat cheese, balsamic and sprouts.",
         desc_es:
-          "Aguacate machacado y dos huevos sobre masa madre, con tomate, queso de cabra, balsámico y germinados.",
+          "Aguacate machacado y dos huevos sobre pan de masa madre, con tomate, queso de cabra, balsámico y germinados.",
         price: 1650,
         popular: true,
         groups: ["eggs", "bread"],
@@ -281,11 +301,11 @@ export const seedMenu: SeedCategory[] = [
       },
       {
         en: "French Omelette",
-        es: "French Omelette",
+        es: "Omelette francés",
         desc_en:
           "A creamy, classic omelette filled with turkey and mozzarella, served with home fries and sourdough.",
         desc_es:
-          "Omelette clásico y cremoso relleno de pavo y mozzarella, con papas caseras y masa madre.",
+          "Omelette clásico y cremoso relleno de pavo y mozzarella, con papas caseras y pan de masa madre.",
         price: 1400,
         groups: ["bread", "side"],
       },
@@ -295,13 +315,13 @@ export const seedMenu: SeedCategory[] = [
         desc_en:
           "Two poached eggs in a rich tomato and bell pepper sauce, seasoned with warm spices. Served with toast.",
         desc_es:
-          "Dos huevos pochados en una salsa espesa de tomate y pimiento, con especias cálidas. Con pan tostado.",
+          "Dos huevos escalfados en una salsa espesa de tomate y pimiento, con especias cálidas. Con pan tostado.",
         price: 1650,
         groups: ["bread"],
       },
       {
         en: "French Toast",
-        es: "French Toast",
+        es: "Pan francés",
         desc_en:
           "Thick slices of toast, lightly fried to golden perfection. Dusted with powdered sugar and drizzled with maple syrup.",
         desc_es:
@@ -310,7 +330,7 @@ export const seedMenu: SeedCategory[] = [
       },
       {
         en: "Pancakes",
-        es: "Pancakes",
+        es: "Hotcakes",
         desc_en:
           "Three fluffy, golden pancakes served with fresh berries, whipped cream and maple syrup.",
         desc_es:
@@ -324,7 +344,7 @@ export const seedMenu: SeedCategory[] = [
     en: "Lunch",
     es: "Almuerzo",
     sub_en: "Sandwiches on sourdough, plus the plates",
-    sub_es: "Sándwiches en masa madre, y los platos",
+    sub_es: "Sándwiches en pan de masa madre, y los platos",
     station: "KITCHEN",
     products: [
       {
@@ -333,7 +353,7 @@ export const seedMenu: SeedCategory[] = [
         desc_en:
           "Crispy bacon, fresh lettuce, and juicy tomato served on toasted sourdough with creamy mayo.",
         desc_es:
-          "Tocino crujiente, lechuga fresca y tomate jugoso en masa madre tostada, con mayonesa.",
+          "Tocino crujiente, lechuga fresca y tomate jugoso en pan de masa madre tostado, con mayonesa.",
         price: 1200,
         groups: ["bread"],
       },
@@ -343,7 +363,7 @@ export const seedMenu: SeedCategory[] = [
         desc_en:
           "Oven-roasted turkey and smoked ham layered with crisp lettuce, juicy tomato, cheese and your choice of mayo or mustard on fresh sourdough.",
         desc_es:
-          "Pavo al horno y jamón ahumado con lechuga, tomate, queso y mayonesa o mostaza, a elegir, en masa madre.",
+          "Pavo al horno y jamón ahumado con lechuga, tomate, queso y mayonesa o mostaza, a elegir, en pan de masa madre.",
         price: 1200,
         groups: ["spread", "bread"],
       },
@@ -362,7 +382,7 @@ export const seedMenu: SeedCategory[] = [
         desc_en:
           "For our vegans. Grilled peppers, onions, mushrooms, fresh tomato and avocado on sourdough bread.",
         desc_es:
-          "Para los veganos de la casa. Pimiento, cebolla y champiñón a la parrilla, con tomate y aguacate en masa madre.",
+          "Para los veganos de la casa. Pimiento, cebolla y champiñón a la parrilla, con tomate y aguacate en pan de masa madre.",
         price: 1200,
         groups: ["bread"],
       },
@@ -431,11 +451,11 @@ export const seedMenu: SeedCategory[] = [
     slug: "coffee",
     en: "Coffee",
     es: "Café",
-    sub_en: "Hot or iced, same price. Oat milk +$0.50",
-    sub_es: "Caliente o frío, mismo precio. Leche de avena +$0.50",
+    sub_en: "Hot or iced, same price. Milk other than regular +$0.50",
+    sub_es: "Caliente o frío, mismo precio. Leche distinta a la regular +$0.50",
     station: "BARISTA",
     products: [
-      { en: "Espresso", es: "Espresso", price: 300, groups: ["coffee", "temperature"] },
+      { en: "Espresso", es: "Espresso", price: 300, groups: ["temperature", "coffee"] },
       {
         en: "Canadiano",
         es: "Canadiano",
@@ -444,7 +464,7 @@ export const seedMenu: SeedCategory[] = [
           "Su americano, con otro nombre. Las reseñas dicen que es el mejor en años.",
         price: 375,
         popular: true,
-        groups: ["coffee", "temperature"],
+        groups: ["temperature", "coffee"],
       },
       { en: "Cappuccino", es: "Cappuccino", price: 500, groups: coffeeMilk },
       { en: "Latte", es: "Latte", price: 500, popular: true, groups: coffeeMilk },
@@ -458,7 +478,7 @@ export const seedMenu: SeedCategory[] = [
         desc_en: "Strawberry, vanilla, banana or mango.",
         desc_es: "De fresa, vainilla, banano o mango.",
         price: 650,
-        groups: ["matcha-flavour", "temperature", "milk"],
+        groups: ["temperature", "matcha-flavour", "milk"],
       },
       {
         en: "Frappe",
@@ -466,7 +486,7 @@ export const seedMenu: SeedCategory[] = [
         desc_en: "Caramel, vanilla or mocha.",
         desc_es: "De caramelo, vainilla o mocha.",
         price: 500,
-        groups: ["coffee", "frappe-flavour", "milk"],
+        groups: ["frappe-flavour", "milk", "coffee"],
       },
     ],
   },

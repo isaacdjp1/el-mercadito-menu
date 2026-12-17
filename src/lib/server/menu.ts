@@ -23,7 +23,7 @@ export async function getMenu(opts: { admin?: boolean } = {}): Promise<MenuData>
   ]);
   const groupsFull = groups.map((g) => ({
     ...g,
-    options: options.filter((o) => o.group_id === g.id && (opts.admin || o.available)),
+    options: options.filter((o) => o.group_id === g.id && (opts.admin || (o.available && !o.archived_at))),
   }));
   const extrasFull = extras.map((x) => ({
     ...x,

@@ -126,3 +126,46 @@ body {
     background: white;
   }
 }
+
+/* First-visit welcome: a short fade and lift, staggered. */
+@keyframes welcome-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.welcome {
+  animation: fade-in 0.4s ease-out both;
+}
+.welcome-logo {
+  animation: welcome-rise 0.7s var(--ease-out-soft) 0.1s both;
+}
+.welcome-text {
+  animation: welcome-rise 0.7s var(--ease-out-soft) 0.45s both;
+}
+.welcome-buttons {
+  animation: welcome-rise 0.7s var(--ease-out-soft) 0.75s both;
+}
+.welcome-glow {
+  background: radial-gradient(60% 45% at 50% 30%, rgb(255 255 255 / 0.07), transparent 70%);
+}
+.welcome-out {
+  animation: fade-in 0.3s ease-in reverse both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome,
+  .welcome-logo,
+  .welcome-text,
+  .welcome-buttons,
+  .welcome-out,
+  .animate-sheet,
+  .animate-fade,
+  .animate-new {
+    animation: none !important;
+  }
+}

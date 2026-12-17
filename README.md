@@ -96,6 +96,7 @@ from the secret key) and `PUBLIC_BASE_URL` defaults to the site's own address.
    | 8 | `20261221000000_initial_setup.sql` | First-time setup: `employees.primary_admin_slot` (1 or 2, unique, must stay an active ADMIN) and the single-row, server-only `initial_setup` table (hash of the one-time setup code, expiry, failed-attempt lock, claim against simultaneous attempts, completion time). Installs that already have a Boss are marked as set up. |
    | 9 | `20261222000000_order_flow_push.sql` | Order management, additive only: `orders.accepted_by/at` (whole-order acceptance), `cancel_reason`, `refund_review` (paid order cancelled → Boss decides; nothing is refunded automatically), preparation estimate `prep_minutes` (5–240, 5-minute steps), `prep_started_at`, `prep_updated_at/by`; `payments.received_cents` (cash handed over, for change); server-only `push_subscriptions` (one row per order and browser) and `push_config` (VAPID key pair when not set in env); setting `default_prep_minutes` = 15. Backfills only empty columns from existing tickets and activity; no row is deleted or rewritten. |
    | 10 | `20261223000000_personal_sounds.sql` | Personal notification sounds, additive only: server-only table `employee_sound_settings` (one row per employee: optional personal MP3 path/name/size/duration, `volume_pct` 0–100 default 80, `muted`; checks for ≤ 3 MB, ≤ 5 s, path `staff/<employee>/<uuid>.mp3`, sound fully described or absent; cascades with the employee; RLS on, no browser privileges) and the **private** Storage bucket `staff-sounds` (MP3 only, 3 MB). The restaurant default sound and every existing row are untouched. |
+   | 11 | `20261224000000_daily_numbers_settlements_staff_push.sql` | Launch release, additive only. **Daily order numbers**: `orders.business_date` (America/Toronto, backfilled from `created_at`), numbers unique per business day (`orders_business_date_number_key`; the old global unique is dropped, every existing number kept), server-only `daily_order_counters` (seeded from existing days), `place_order` v4 takes the next number with a row lock, starting at #101 each day. **Table settlements**: server-only `payment_settlements` (idempotent by `client_request_id`) and `payments.settlement_id`; `settle_orders()` locks the selected unpaid orders, refuses the whole settlement if any is no longer unpaid, rounds cash once to 5¢ (on the highest-numbered order), card exact, and writes one `confirm_payment` row per order. **Staff push**: server-only `staff_push_subscriptions` (one device = one employee, per station). `modifier_options.archived_at` (archive / reactivate), `employees.can_edit_prices` (default off). **Coffee options** (once, only if the menu exists): Regular Milk added free as the default, 3.25% / Oat / Almond / Soy set to +$0.50; optional "Coffee flavour" group (7 flavours, $0.00) linked to Latte, Cappuccino, Flat White, Mocha, Macchiato, Cortado; drink option order Temperature → Flavour → Milk → Coffee. Spanish wording fixes applied only while the text is still the original. Orders, payments and history untouched. |
 
    Postgres can't remove an enum value, so `CASHIER` stays in the `staff_role` type for history, but its
    `roles` row is deleted (the foreign key blocks it) and a check constraint forbids it.
@@ -251,6 +252,51 @@ Customer scans table QR → `/menu?table=CODE` → cart → **POST `/api/orders`
   `payments` ledger with who and when. A paid order can't be confirmed twice and must be refunded (Boss
   only) before it can be cancelled.
 - Tax is set in **Settings** (13% HST by default). Each order keeps the rate it was placed with.
+- **No online payment.** HST is charged on cash and card alike (cash is never tax-exempt).
+
+### Recent orders by table and table settlement
+- Barista board → **Recent orders / Pedidos recientes** (the Boss: **Admin → Table balances**, any business
+  day). Today's orders plus anything unpaid from the last 24 h, grouped by table but never merged: every
+  order keeps its own id, daily number, items, total, payment and status.
+- Per table: number of orders, what was consumed (product quantities), subtotal, HST, total, amount paid and
+  balance. Filters: all, open, unpaid, partially paid, fully paid, recently completed. Search by table or
+  order number.
+- Pay one order (the normal counter payment) or tick several and **Settle selected**: the dialog lists each
+  order number and its total, the combined balance, method, cash received and change, and needs an explicit
+  confirmation. The server (`settle_orders`) locks the orders, refuses everything if one was already paid,
+  rounds cash once to 5¢ on the combined amount (the cent difference goes on the highest-numbered order),
+  charges card exactly, and writes one payment row per order linked to the settlement, attributed to the
+  employee. Unselected orders are never touched. Retrying the same settlement (same request id) never pays
+  twice.
+
+### Daily order numbers
+Order numbers restart at **#101** every day at midnight **America/Toronto**. Each order also stores its
+`business_date` and keeps its permanent UUID; numbers are unique within a business day (database
+constraint) and taken with a row lock, so simultaneous orders never share a number. History is never
+renumbered. Customers, tickets, the counter and admin history show the number; admin history also shows
+the business day and can search by number.
+
+### Coffee options
+Drinks ask in this order: size (if any) → temperature (Hot / Iced, only where the product offers it) →
+flavour → milk → other (regular / decaf). **Flavours** (Hazelnut, Vanilla, Caramel, Pistachio, Banana,
+Sugar-Free Caramel, Salted Caramel) are optional, one at most, never pre-selected, $0.00 until the Boss sets a
+price. **Milks**: Regular Milk free (default); 3.25%, Oat, Almond and Soy +$0.50 each. Everything comes from
+the database: the Boss edits groups, names (EN/ES), prices, min/max and product links in **Admin → Menu**, and
+can **archive / reactivate** options (archived options leave the menu, past orders keep their snapshot). The
+Barista switches each flavour or milk on/off in real time; the server re-validates every choice and price.
+The ticket shows exactly what was chosen (e.g. *Iced · Vanilla · Oat Milk (+$0.50)*).
+
+### First visit: welcome and language
+The first time a phone opens the QR menu it shows the El Mercadito logo and a bilingual welcome with
+**ENGLISH** / **ESPAÑOL**. The choice is saved in that browser (`em_lang`) and applies to the whole customer
+experience; returning customers never see it again, and the EN/ES switch in the header changes it any time.
+The animation is a short fade, off with *reduce motion*. Employees keep their own language preference.
+
+### View my order
+After ordering, a floating **View my order / Ver mi pedido** button (receipt icon, safe-area aware, above the
+cart bar) opens the order; with several active orders from the same phone it opens a small panel listing
+them. The list lives only on that phone with each order's private token, so no one else's order can appear,
+and delivered + paid or cancelled orders drop off by themselves.
 
 ### Analytics
 All money figures come from the `payments` ledger: only confirmed payments count, and refunds are
@@ -345,6 +391,12 @@ create products for their own station: names and descriptions EN/ES, price, cate
 and option groups. Tax stays the global setting. They can edit or remove products made by station staff;
 the Boss's menu items are locked for them except for availability. Removing an ordered product archives it,
 so order history is kept. Every change is in the audit log.
+
+They can also edit the **names and descriptions (EN/ES) of every product of their station**, including the
+Boss's, and **rename or add options** of their station's groups (e.g. a new flavour). **Prices** — of
+products and options — need the Boss's **Can change prices** permission (off by default, per employee);
+without it the price fields are locked and the server refuses changes (`PRICE_FORBIDDEN`). Every change is
+audited with the employee, time and the fields changed; past orders keep their own names and prices.
 
 ### Promotions & Specials
 - **Who**: the Boss has full control. A Barista with **Can manage promotions** (off by default, granted per
@@ -475,6 +527,21 @@ phone's own settings (Focus / Do Not Disturb, battery saver, the browser being a
 Automated tests cover encryption, delivery, isolation and expiry against a local push service; real
 devices must be checked by hand (see LAUNCH.md).
 
+### Staff notifications on devices (Barista / Kitchen)
+- Board → ☰ / 🔔 → **Notifications on this device / Notificaciones en este dispositivo**. Real Web Push
+  (service worker, VAPID, server delivery): new tickets for the employee's station, cancellations (to the
+  other station) and tickets handed to them, also with the board closed or the phone locked — where the
+  browser supports it. Each device belongs to the employee who registered it last (`staff_push_subscriptions`,
+  server only); expired subscriptions (404/410) and repeated failures are removed.
+- Messages carry the order number and table only. A test notification is sent when a device is turned on;
+  the screen only says it was *accepted by the push service* — arrival on the device can't be confirmed by
+  the server.
+- **Sound**: the employee's custom MP3 plays only while the board is open. In the background the phone uses
+  its own notification sound (browsers don't allow custom sounds for web push).
+- **iPhone / iPad**: iOS 16.4+ and only from the Home Screen (Share → Add to Home Screen on `/barista` or
+  `/kitchen`, open it from there and sign in). **Android**: Chrome, installable as an app. Unsupported
+  browsers fall back to Realtime/polling with sound while the board is open.
+
 ## Menu data
 
 **Out of stock**: toggle a product's availability in Admin. It stays on the customer menu, greyed out with
@@ -508,11 +575,12 @@ or `public/uploads` in demo mode). The menu shows them full-width.
 |---|---|
 | `npm run typecheck` / `npm run lint` | Static checks |
 | `npm run build` | Production build |
-| `npm run test:unit` | New-order vs update detection and duplicate suppression; MP3 validation (duration, size, disguised files); promotion pricing, cent allocation, live window; flyer validation (PNG/JPEG/WebP sizes, SVG/GIF/text rejected, 9:16); setup-code format, bias-free alphabet and hashing; notification support per browser (Android, desktop, Safari on Mac, iPhone/iPad tab vs Home Screen, old iOS, blocked); expected ready time, 12:45 PM / 12:45 p. m. in Toronto time, countdown, valid estimates |
+| `npm run test:unit` | Table summary and settlement math (counts, HST, balance, cash rounding once, allocation); business day around Toronto midnight and DST; new-order vs update detection and duplicate suppression; MP3 validation (duration, size, disguised files); promotion pricing, cent allocation, live window; flyer validation (PNG/JPEG/WebP sizes, SVG/GIF/text rejected, 9:16); setup-code format, bias-free alphabet and hashing; notification support per browser (Android, desktop, Safari on Mac, iPhone/iPad tab vs Home Screen, old iOS, blocked); expected ready time, 12:45 PM / 12:45 p. m. in Toronto time, countdown, valid estimates |
 | `npm run test:e2e` | With `npm run dev` running in **demo mode** (it resets the demo data). Includes `tests/e2e/final-features.mjs`: no Cashier role, Barista payments and Kitchen refusal, per-employee language, all 30 Canuck combinations, bread on every bread product, required choices and server prices, owner vs preparer vs payment processor, clock in/out, duplicates, totals, corrections with audit, needs-review shifts, MP3 upload limits, realtime alerts. `tests/e2e/personal-sounds.mjs`: Barista and Kitchen upload different sounds and each gets only their own, private file route, 401 signed out, strict schema (no employee id), cross-site refused, non-MP3 / WAV / >5 s / >3 MB / empty rejected, persistence after signing in again, replace, restaurant default and priority, restore default. `tests/e2e/menu-promotions.mjs`: protein / no protein, yogurt substitution, regular/decaf, four milks, per-product exclusions, station availability (option and product off → menu and server), staff-made products and their limits, promotion permissions, flyer upload checks, offer pricing and snapshot, expired/scheduled/unpublished/unavailable offers refused, popup settings. Also: menu CRUD and stock, extras, counter checkout (no customer method/tip), cash rounding and card tips at the cashier, payments and refunds, analytics reconciliation, station workflow, **accounts** (creation with password or invitation, username/email sign-in, weak passwords, lockout and unlock, forced password change, session revocation, deactivation, role change, logout, reset links, forgot password, audit log, no registration, no self-elevation) and **attribution** (owner = first acceptor, no double counting, preparation vs cashier activity, Boss override, role access) |
 | `npm run test:setup` | After `npm run build`. Starts its own production server on an **empty** demo database (port 3100) and checks the whole first run: redirects to `/setup`, setup code (wrong code, lock, expiry of the lock, cross-site and non-JSON refused, code stored only as a hash), validation of both Bosses, 5 simultaneous submissions (exactly one wins), setup closed for good, both Bosses sign in (email / username) with full access, primary Boss protection, Barista and Kitchen creation (password / invitation), forced password change, backend permissions, resets, session revocation, deactivation, clock in/out, a QR order through kitchen and counter, and a restart keeping everything. |
 | `npm run test:flow` | After `npm run build` (also part of `test:e2e`). Starts its own production server (port 3110) and a local **HTTPS mock push service** that decrypts every message with the test browser's keys. Checks: 3 phones ordering at the same table at the same instant (own ids, numbers, items, HST, totals, payments; tokens can't open other orders), 8 concurrent orders, Barista counter grouped by table, Kitchen/customer refusals, accept once (2 Baristas racing), estimate ±5 with stale-screen protection and limits, cash rounding / received / change, exact card cents, one payment per order (racing confirmations), ready / completed, kitchen-started orders can't be cancelled by a Barista, cancel with reason, paid order → refund review (no automatic refund), full audit history, push: subscribe only with the order's token, endpoint allow-list, cross-site refused, VAPID + aes128gcm, Spanish text, disable, expired (410) subscriptions deleted, no cross-order delivery; site and per-order manifests, icons, Apple Home Screen tags, no-referrer, manifests only for the order's own token. |
-| `npm run test:db` | Applies all ten migrations to an in-memory Postgres (PGlite) over legacy data and checks constraints, the `handled_by` backfill, the Cashier → Barista conversion (payment history kept), languages, time-clock constraints, the breakfast modifiers and links, the sound bucket, migration 6 (Protein/Side/Coffee/milks, promotion constraints, `place_order` v3 snapshot, promotions RLS, flyer bucket, Realtime, history untouched), migration 7 (read-only browser roles, server full access, RLS on every table, a fresh project with no default grants), migration 8 (setup closed on installs with a Boss, open on an empty one, `initial_setup` private and single-row, hash-only, primary slots 1–2 unique, ADMIN-only, can't be deactivated or demoted), migration 9 (new order columns and their limits, backfills only fill empty values, push tables private to the server, default estimate), migration 10 (personal sound limits, one row per employee, Barista and Kitchen independent, private bucket, no browser access, cascade, restaurant settings untouched), idempotency, RLS for every new table, and a fresh database. One-time setup: `npm i --no-save @electric-sql/pglite`. Never touches a real database. |
+| `node tests/e2e/launch-release.mjs` | After `npm run build` (also part of `test:e2e`, port 3120, own mock push service). Daily numbers from #101 with 10 simultaneous orders, admin business date and number search; coffee option order, optional single flavour, Regular free / other milks +50¢ once, flavour switched off or archived refused, reactivation, snapshot kept; station text/option editing and price permission with audit; recent orders by table, settlement (cash rounding, change, per-order allocation, idempotent retry, already-paid refusal, card exact, Boss view); staff push per device and station (test message, new ticket, cancellation to the other station, reassignment, expired device removed, unsubscribe) and the customer "being prepared" push. |
+| `npm run test:db` | Applies all eleven migrations to an in-memory Postgres (PGlite) over legacy data and checks constraints, the `handled_by` backfill, the Cashier → Barista conversion (payment history kept), languages, time-clock constraints, the breakfast modifiers and links, the sound bucket, migration 6 (Protein/Side/Coffee/milks, promotion constraints, `place_order` v3 snapshot, promotions RLS, flyer bucket, Realtime, history untouched), migration 7 (read-only browser roles, server full access, RLS on every table, a fresh project with no default grants), migration 8 (setup closed on installs with a Boss, open on an empty one, `initial_setup` private and single-row, hash-only, primary slots 1–2 unique, ADMIN-only, can't be deactivated or demoted), migration 9 (new order columns and their limits, backfills only fill empty values, push tables private to the server, default estimate), migration 10 (personal sound limits, one row per employee, Barista and Kitchen independent, private bucket, no browser access, cascade, restaurant settings untouched), migration 11 (Toronto business date backfill, counters seeded, #101 per day with no repeats, retried orders get no second number, settlement allocation / cash rounding once / card exact / idempotent retry / atomic refusal when an order is already paid / unselected orders untouched, staff push constraints, Regular Milk + $0.50 milks, optional flavour group, all server-only), idempotency, RLS for every new table, and a fresh database. One-time setup: `npm i --no-save @electric-sql/pglite`. Never touches a real database. |
 
 ## Scripts
 

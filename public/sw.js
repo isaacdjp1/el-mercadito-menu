@@ -1,5 +1,8 @@
-// El Mercadito — service worker for customer order notifications.
-// It only shows notifications and opens the order page; it caches nothing.
+// El Mercadito — service worker for order notifications (customers) and
+// ticket notifications (Barista / Kitchen devices). It only shows
+// notifications and opens the right page; it caches nothing.
+// The custom order sound is played by the open board; a notification shown
+// from here uses the phone's own notification sound.
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
@@ -16,7 +19,12 @@ self.addEventListener("push", (event) => {
     (async () => {
       // Open order pages refresh at once.
       const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      for (const w of wins) w.postMessage({ type: "order-update", event: d.event, tag: d.tag });
+      for (const w of wins) w.postMessage({ type: d.staff ? "staff-update" : "order-update", event: d.event, tag: d.tag });
+      // A staff board that is open on screen already plays its own sound, so
+      // the system notification is skipped there (except on iOS, which
+      // requires every push to show one).
+      const ios = /iPad|iPhone|iPod/.test(self.navigator.userAgent) || (/Macintosh/.test(self.navigator.userAgent) && self.navigator.maxTouchPoints > 1);
+      if (d.staff && d.event !== "test" && !ios && wins.some((w) => w.visibilityState === "visible" && new URL(w.url).pathname === url)) return;
       await self.registration.showNotification(d.title || "El Mercadito", {
         body: d.body || "",
         tag: d.tag || "el-mercadito",

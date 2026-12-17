@@ -3,7 +3,9 @@ import { randomUUID, randomBytes, scryptSync } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
-import type { Order, OrderItem, StationTicket, TableName, TableRow } from "@/lib/types";
+import type { Order, OrderItem, PaymentSettlement, StationTicket, TableName, TableRow } from "@/lib/types";
+import { businessDate, FIRST_DAILY_NUMBER } from "@/lib/business-date";
+import { cashRound } from "@/lib/pricing";
 import type { Cond, Db, PlaceOrderInput, SelectOpts } from "./types";
 import { buildSeedExtras, buildSeedRows, DEFAULT_SETTINGS, DEMO_STAFF } from "./seed-rows";
 import { seedGroups } from "@/lib/seed/menu";
@@ -15,11 +17,13 @@ import { takesPayments } from "@/lib/types";
  * Use Supabase (see README) for anything real or multi-instance.
  */
 
-const CURRENT_VERSION = 8;
+const CURRENT_VERSION = 9;
 
 interface DemoState {
   version: number;
   orderSeq: number;
+  /** Twin of daily_order_counters: business date → last number handed out. */
+  dayCounters?: Record<string, number>;
   tables: { [K in TableName]: TableRow[K][] };
   credentials: { employee_id: string; salt: string; hash: string }[];
 }
@@ -68,6 +72,7 @@ export const EMPLOYEE_ACCOUNT_DEFAULTS = {
   preferred_language: "en",
   can_manage_products: true,
   can_manage_promotions: false,
+  can_edit_prices: false,
   primary_admin_slot: null,
 } as const;
 
@@ -81,6 +86,7 @@ function freshState(): DemoState {
   const state: DemoState = {
     version: CURRENT_VERSION,
     orderSeq: 100,
+    dayCounters: {},
     tables: {
       extras: rows.extras,
       extra_links: rows.extra_links,
@@ -106,6 +112,8 @@ function freshState(): DemoState {
       push_subscriptions: [],
       push_config: [],
       employee_sound_settings: [],
+      payment_settlements: [],
+      staff_push_subscriptions: [],
     },
     credentials: [],
   };
@@ -309,8 +317,74 @@ function upgrade(state: DemoState): boolean {
       t.app_settings.push({ key: "default_prep_minutes", value: 15, updated_at: new Date().toISOString(), updated_by: null });
   }
   if (state.version < 8) t.employee_sound_settings ??= [];
+  if (state.version < 9) {
+    // Twin of 20261224000000_daily_numbers_settlements_staff_push.sql.
+    state.dayCounters ??= {};
+    for (const o of state.tables.orders) {
+      o.business_date ??= businessDate(o.created_at);
+      state.dayCounters[o.business_date] = Math.max(state.dayCounters[o.business_date] ?? 100, o.order_number);
+    }
+    t.payment_settlements ??= [];
+    t.staff_push_subscriptions ??= [];
+    for (const o of state.tables.modifier_options) o.archived_at ??= null;
+    for (const e of state.tables.employees) e.can_edit_prices ??= false;
+    upgradeModifiersV9(state);
+  }
   state.version = CURRENT_VERSION;
   return true;
+}
+
+/** Next daily number for a business date (first of the day: #101). */
+function nextDailyNumber(state: DemoState, bd: string) {
+  state.dayCounters ??= {};
+  const n = (state.dayCounters[bd] ?? FIRST_DAILY_NUMBER - 1) + 1;
+  state.dayCounters[bd] = n;
+  return n;
+}
+
+/** Demo twin of section 6 of migration 20261224000000 (coffee options, once). */
+function upgradeModifiersV9(state: DemoState) {
+  const T = state.tables;
+  if (!T.products.length) return;
+  const milk = T.modifier_groups.filter((g) => g.kind === "milk").sort((a, b) => a.sort - b.sort)[0];
+  if (milk && !T.modifier_options.some((o) => o.group_id === milk.id && o.name_en.toLowerCase().startsWith("regular"))) {
+    for (const o of T.modifier_options.filter((x) => x.group_id === milk.id)) {
+      o.sort += 1;
+      o.is_default = false;
+      if (o.name_en.includes("3.25%") || /^(oat|almond|soy)/i.test(o.name_en)) o.price_delta_cents = 50;
+      if (o.name_en.includes("3.25%") && ["Leche 3.25%", "3.25%", "Leche 3,25%"].includes(o.name_es)) o.name_es = "Leche entera 3.25%";
+    }
+    T.modifier_options.push({ id: randomUUID(), group_id: milk.id, name_en: "Regular Milk", name_es: "Leche regular", price_delta_cents: 0, is_default: true, available: true, sort: 0, archived_at: null });
+    const coffee = T.categories.find((c) => c.slug === "coffee" && c.subtitle_en === "Hot or iced, same price. Oat milk +$0.50");
+    if (coffee) Object.assign(coffee, { subtitle_en: "Hot or iced, same price. Milk other than regular +$0.50", subtitle_es: "Caliente o frío, mismo precio. Leche distinta a la regular +$0.50" });
+  }
+  if (!T.modifier_groups.some((g) => g.name_en === "Coffee flavour")) {
+    const sg = seedGroups.find((g) => g.key === "coffee-flavour")!;
+    const flav = { id: randomUUID(), name_en: sg.name_en, name_es: sg.name_es, kind: sg.kind, min_select: sg.min_select, max_select: sg.max_select, sort: Math.max(0, ...T.modifier_groups.map((g) => g.sort + 1)), none_label_en: null, none_label_es: null };
+    T.modifier_groups.push(flav as (typeof T.modifier_groups)[number]);
+    sg.options.forEach((o, i) => T.modifier_options.push({ id: randomUUID(), group_id: flav.id, name_en: o.en, name_es: o.es, price_delta_cents: 0, is_default: false, available: true, sort: i, archived_at: null }));
+    for (const p of T.products.filter((x) => x.station === "BARISTA" && !x.archived_at && ["Latte", "Cappuccino", "Flat White", "Mocha", "Macchiato", "Cortado"].includes(x.name_en)))
+      if (!T.product_modifier_groups.some((l) => l.product_id === p.id && l.group_id === flav.id))
+        T.product_modifier_groups.push({ product_id: p.id, group_id: flav.id, sort: 1, excluded_option_ids: [] } as (typeof T.product_modifier_groups)[number]);
+    const bar = new Set(T.products.filter((x) => x.station === "BARISTA").map((x) => x.id));
+    for (const l of T.product_modifier_groups.filter((x) => bar.has(x.product_id))) {
+      const g = T.modifier_groups.find((x) => x.id === l.group_id);
+      if (g) l.sort = g.kind === "temperature" ? 0 : g.kind === "milk" ? 2 : g.name_en === "Coffee" ? 3 : 1;
+    }
+  }
+  const fix: [string, string, string][] = [
+    ["The Canuck", "Dos huevos como los quieras, con pan de masa madre, papas caseras y tocino o salchicha, a elegir.", "Dos huevos como los quieras, con pan tostado de masa madre, papas caseras y tocino o salchicha, a elegir."],
+    ["Smashed Avocado", "Aguacate machacado y dos huevos sobre masa madre, con tomate, queso de cabra, balsámico y germinados.", "Aguacate machacado y dos huevos sobre pan de masa madre, con tomate, queso de cabra, balsámico y germinados."],
+    ["French Omelette", "Omelette clásico y cremoso relleno de pavo y mozzarella, con papas caseras y masa madre.", "Omelette clásico y cremoso relleno de pavo y mozzarella, con papas caseras y pan de masa madre."],
+    ["Shakshouka", "Dos huevos pochados en una salsa espesa de tomate y pimiento, con especias cálidas. Con pan tostado.", "Dos huevos escalfados en una salsa espesa de tomate y pimiento, con especias cálidas. Con pan tostado."],
+    ["BLT Sandwich", "Tocino crujiente, lechuga fresca y tomate jugoso en masa madre tostada, con mayonesa.", "Tocino crujiente, lechuga fresca y tomate jugoso en pan de masa madre tostado, con mayonesa."],
+    ["Deli Sandwich", "Pavo al horno y jamón ahumado con lechuga, tomate, queso y mayonesa o mostaza, a elegir, en masa madre.", "Pavo al horno y jamón ahumado con lechuga, tomate, queso y mayonesa o mostaza, a elegir, en pan de masa madre."],
+    ["Veggie Sandwich", "Para los veganos de la casa. Pimiento, cebolla y champiñón a la parrilla, con tomate y aguacate en masa madre.", "Para los veganos de la casa. Pimiento, cebolla y champiñón a la parrilla, con tomate y aguacate en pan de masa madre."],
+  ];
+  for (const [name, from, to] of fix) for (const p of T.products) if (p.name_en === name && p.description_es === from) p.description_es = to;
+  const names: [string, string][] = [["Colombian", "Colombiano"], ["Smashed Avocado", "Tostada de aguacate"], ["French Omelette", "Omelette francés"], ["French Toast", "Pan francés"], ["Pancakes", "Hotcakes"]];
+  for (const [en, es] of names) for (const p of T.products) if (p.name_en === en && p.name_es === en) p.name_es = es;
+  for (const c of T.categories) if (c.slug === "lunch" && c.subtitle_es === "Sándwiches en masa madre, y los platos") c.subtitle_es = "Sándwiches en pan de masa madre, y los platos";
 }
 
 /** Demo twin of the modifier section of migration 20261218000000. */
@@ -513,9 +587,11 @@ export const demoDb: Db = {
     if (existing) return { order: clone(existing), duplicate: true };
 
     const now = new Date().toISOString();
+    const bd = businessDate(now);
     const order: Order = {
       id: randomUUID(),
-      order_number: ++state.orderSeq,
+      order_number: nextDailyNumber(state, bd),
+      business_date: bd,
       status: "NEW",
       payment_method: "PAY_AT_COUNTER",
       payment_status: "PENDING",
@@ -643,6 +719,50 @@ export const demoDb: Db = {
     emit("payments");
     emit("orders");
     return clone(o);
+  },
+
+  async settleOrders(input) {
+    const state = demoState();
+    const T = state.tables;
+    const dup = T.payment_settlements.find((x) => x.client_request_id === input.requestId);
+    if (dup) return { settlement: clone(dup), duplicate: true };
+    const ids = [...new Set(input.orderIds)];
+    if (!ids.length) throw new Error("NO_ORDERS");
+    const orders = ids.map((id) => T.orders.find((o) => o.id === id));
+    if (orders.some((o) => !o || o.payment_status !== "PENDING" || o.status === "CANCELLED")) throw new Error("NOT_PENDING");
+    const list = (orders as Order[]).sort((a, b) => a.business_date.localeCompare(b.business_date) || a.order_number - b.order_number);
+    const sub = list.reduce((n, o) => n + o.subtotal_cents, 0);
+    const tax = list.reduce((n, o) => n + o.tax_cents, 0);
+    const exact = sub + tax;
+    const total = input.method === "CASH" ? cashRound(exact) : exact;
+    const rounding = total - exact;
+    const received = input.method === "CASH" ? (input.receivedCents ?? total) : total;
+    if (received < total) throw new Error("RECEIVED_TOO_LOW");
+    const settlement: PaymentSettlement = {
+      id: randomUUID(),
+      client_request_id: input.requestId,
+      method: input.method,
+      order_ids: ids,
+      subtotal_cents: sub,
+      tax_cents: tax,
+      rounding_cents: rounding,
+      total_cents: total,
+      received_cents: received,
+      recorded_by: input.employeeId,
+      note: input.note || null,
+      created_at: new Date().toISOString(),
+    };
+    T.payment_settlements.push(settlement);
+    const last = list[list.length - 1];
+    for (const o of list) {
+      const r = o.id === last.id ? rounding : 0;
+      await demoDb.confirmPayment({ orderId: o.id, method: input.method, tipCents: 0, roundingCents: r, totalCents: o.subtotal_cents + o.tax_cents + r, employeeId: input.employeeId, note: input.note || "Table settlement" });
+      const pay = T.payments.find((p) => p.order_id === o.id && p.kind === "PAYMENT")!;
+      Object.assign(pay, { settlement_id: settlement.id, received_cents: pay.amount_cents });
+      T.order_activity.push({ id: randomUUID(), order_id: o.id, ticket_id: null, item_id: null, employee_id: input.employeeId, action: "TABLE_SETTLEMENT", from_status: null, to_status: null, details: `${settlement.id} · ${ids.length} orders · ${input.method} ${total}¢ · received ${received}¢`, created_at: settlement.created_at });
+    }
+    emit("payments");
+    return { settlement: clone(settlement), duplicate: false };
   },
 
   async refundPayment(orderId, employeeId, reason) {

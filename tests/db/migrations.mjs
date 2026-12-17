@@ -3,7 +3,7 @@
 // Run:       npm run test:db
 import { PGlite } from "@electric-sql/pglite";
 import fs from "node:fs";
-const [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds] = process.argv.slice(2).map((f) => fs.readFileSync(f, "utf8"));
+const [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily] = process.argv.slice(2).map((f) => fs.readFileSync(f, "utf8"));
 let pass = 0, fail = 0;
 const ok = (c, m, x) => { if (c) { pass++; console.log("  ✓", m); } else { fail++; console.log("  ✗", m, x === undefined ? "" : JSON.stringify(x)); } };
 const throws = async (fn) => { try { await fn(); return false; } catch { return true; } };
@@ -361,24 +361,113 @@ await db.query(`insert into employee_sound_settings(employee_id, volume_pct) val
 await db.query(`delete from employees where id=$1`, [gone]);
 ok(n((await db.query(`select * from employee_sound_settings where employee_id=$1`, [gone])).rows) === 0, "settings follow the employee (cascade)");
 
-section("Fresh database: all 10 before the menu is seeded");
+
+section("11/11 Daily order numbers, table settlements, staff push, coffee options");
+// Like production: milks 3.25% (default) / Oat +50 / Almond / Soy, no "Regular".
+await db.query(`update modifier_options set name_en='3.25% Milk', name_es='Leche 3.25%' where group_id=$1 and name_en='Regular milk'`, [milkG]);
+await db.query(`update modifier_options set name_en='Oat Milk' where group_id=$1 and name_en='Oat milk'`, [milkG]);
+await db.query(`delete from modifier_options where group_id=$1 and name_en not in ('3.25% Milk','Oat Milk')`, [milkG]);
+await db.query(`insert into modifier_options(group_id,name_en,name_es,price_delta_cents,sort) values ($1,'Almond Milk','Leche de almendra',0,2),($1,'Soy Milk','Leche de soya',0,3)`, [milkG]);
+// Existing orders belong to an earlier day (Toronto), with their original numbers.
+await db.query(`update orders set created_at = '2026-12-01T15:00:00Z'`);
+const before11 = (await db.query(`select id, order_number, total_cents from orders order by id`)).rows;
+const pays11 = (await db.query(`select count(*)::int c from payments`)).rows[0].c;
+await db.exec(daily); await db.exec(daily);
+ok(true, "11/11 applied and re-run");
+const after11 = (await db.query(`select id, order_number, total_cents, business_date::text bd from orders order by id`)).rows;
+ok(JSON.stringify(after11.map((o) => [o.id, o.order_number, o.total_cents])) === JSON.stringify(before11.map((o) => [o.id, o.order_number, o.total_cents])) && (await db.query(`select count(*)::int c from payments`)).rows[0].c === pays11, "existing orders keep their id, number and totals; payments untouched");
+ok(after11.every((o) => o.bd === "2026-12-01"), "business_date backfilled from created_at in America/Toronto", after11.map((o) => o.bd));
+const maxOld = Math.max(...before11.map((o) => o.order_number));
+ok((await db.query(`select last_number from daily_order_counters where business_date='2026-12-01'`)).rows[0]?.last_number === maxOld, "counter seeded with the existing day's highest number");
+ok((await db.query(`select count(*)::int c from pg_constraint where conname='orders_order_number_key'`)).rows[0].c === 0, "the old global unique number is gone");
+const late = (await db.query(`select (('2026-12-17 04:30:00+00'::timestamptz) at time zone 'America/Toronto')::date::text d, (('2026-12-17 05:00:00+00'::timestamptz) at time zone 'America/Toronto')::date::text e`)).rows[0];
+ok(late.d === "2026-12-16" && late.e === "2026-12-17", "Toronto midnight: 11:30 PM stays on the 16th, 12:00 AM is the 17th", late);
+const today = (await db.query(`select ((now() at time zone 'America/Toronto')::date)::text d`)).rows[0].d;
+const place = async (n) => (await db.query(`select place_order($1::jsonb) r`, [payload("d" + n)])).rows[0].r;
+const placed = [];
+for (let i = 0; i < 5; i++) placed.push(await place(i));
+const nums = (await db.query(`select order_number, business_date::text bd from orders where business_date = $1::date order by order_number`, [today])).rows;
+ok(nums.map((x) => x.order_number).join() === "101,102,103,104,105", "today starts at #101 and counts up with no gaps or repeats", nums);
+ok(nums.every((x) => x.bd === today), "new orders store today's business date");
+ok(await throws(() => db.query(`update orders set order_number = 101 where business_date = $1::date and order_number = 102`, [today])), "a number can't repeat within a business day");
+ok((await db.query(`select count(*)::int c from orders where order_number = 101`)).rows[0].c === 2, "#101 exists on both days (numbers reset daily, history kept)");
+const dupPayload = payload("dup");
+const r1 = (await db.query(`select place_order($1::jsonb) r`, [dupPayload])).rows[0].r;
+const r2 = (await db.query(`select place_order($1::jsonb) r`, [dupPayload])).rows[0].r;
+ok(JSON.stringify(r1).includes("106") && (await db.query(`select last_number from daily_order_counters where business_date=$1::date`, [today])).rows[0].last_number === 106 && r2.duplicate === true, "a retried order (same request id) gets no second number", { r1, r2 });
+await db.query(`delete from daily_order_counters where business_date = $1::date`, [today]);
+await db.query(`insert into daily_order_counters(business_date,last_number) values ($1::date, 106)`, [today]);
+ok(await throws(() => db.query(`insert into daily_order_counters(business_date,last_number) values ('2026-12-02', 5)`)), "counters can't go below 100");
+ok((await db.query(`select details from order_activity where action='ORDER_PLACED' order by created_at desc limit 1`)).rows[0]?.details?.includes(today), "activity log records the business date and number");
+
+// Settlements
+const ids = (await db.query(`select id, order_number, subtotal_cents, tax_cents from orders where business_date=$1::date order by order_number`, [today])).rows;
+const [s1, s2, s3] = ids;
+const req = crypto.randomUUID();
+const settle = (r, os, m, rec) => db.query(`select settle_orders($1::uuid, $2::uuid[], $3, $4, $5, 'test') r`, [r, os.map((o) => o.id), m, rec, barista]);
+const exact = s1.subtotal_cents + s1.tax_cents + s2.subtotal_cents + s2.tax_cents;
+const cash = Math.round(exact / 5) * 5;
+const res = (await settle(req, [s1, s2], "CASH", 5000)).rows[0].r;
+ok(res.duplicate === false && res.settlement.total_cents === cash && res.settlement.rounding_cents === cash - exact && res.settlement.received_cents === 5000, "cash settlement: combined amount rounded once to 5¢, received recorded", res.settlement);
+const sp11 = (await db.query(`select o.order_number, o.payment_status, p.amount_cents, p.rounding_cents, p.settlement_id, p.tax_cents, p.recorded_by from orders o left join payments p on p.order_id=o.id and p.kind='PAYMENT' where o.id = any($1::uuid[]) order by o.order_number`, [[s1.id, s2.id, s3.id]])).rows;
+ok(sp11[0].payment_status === "PAID" && sp11[1].payment_status === "PAID" && sp11[2].payment_status === "PENDING", "selected orders paid; the unselected one stays unpaid", sp11);
+ok(sp11[0].settlement_id === res.settlement.id && sp11[1].settlement_id === res.settlement.id && sp11[0].recorded_by === barista, "each order has its own payment row, linked to the settlement, attributed to the employee");
+ok(sp11[0].amount_cents + sp11[1].amount_cents === cash && sp11[0].rounding_cents === 0 && sp11[1].rounding_cents === cash - exact, "allocation adds up; rounding only on the highest number");
+ok(sp11[0].tax_cents === s1.tax_cents && sp11[1].tax_cents === s2.tax_cents, "HST kept on cash payments");
+const again = (await settle(req, [s1, s2], "CASH", 5000)).rows[0].r;
+ok(again.duplicate === true && (await db.query(`select count(*)::int c from payments where order_id = any($1::uuid[])`, [[s1.id, s2.id]])).rows[0].c === 2, "retrying the same settlement never pays twice");
+ok(await throws(() => settle(crypto.randomUUID(), [s2, s3], "CARD", null)), "a settlement including an already-paid order is refused");
+ok((await db.query(`select payment_status from orders where id=$1`, [s3.id])).rows[0].payment_status === "PENDING" && (await db.query(`select count(*)::int c from payment_settlements`)).rows[0].c === 1, "…and records nothing at all (atomic)");
+ok(await throws(() => settle(crypto.randomUUID(), [s3], "CASH", 1)), "cash received below the amount due is refused");
+const card = (await settle(crypto.randomUUID(), [s3], "CARD", null)).rows[0].r;
+ok(card.settlement.total_cents === s3.subtotal_cents + s3.tax_cents && card.settlement.rounding_cents === 0, "card settlement: exact cents");
+ok((await db.query(`select count(*)::int c from order_activity where action='TABLE_SETTLEMENT'`)).rows[0].c === 3, "every settled order logs TABLE_SETTLEMENT");
+ok(await throws(() => db.query(`insert into payment_settlements(client_request_id,method,order_ids,subtotal_cents,tax_cents,rounding_cents,total_cents,received_cents) values (gen_random_uuid(),'CASH','{}',0,0,0,0,0)`)), "a settlement needs at least one order");
+
+// Staff push
+const ep = "https://fcm.googleapis.com/fcm/send/staff1";
+await db.query(`insert into staff_push_subscriptions(employee_id,station,endpoint,p256dh,auth) values ($1,'BARISTA',$2,$3,'authauthauth')`, [barista, ep, "p".repeat(40)]);
+ok(await throws(() => db.query(`insert into staff_push_subscriptions(employee_id,station,endpoint,p256dh,auth) values ($1,'KITCHEN',$2,$3,'authauthauth')`, [cook, ep, "p".repeat(40)])), "a device belongs to one employee (unique endpoint)");
+ok(await throws(() => db.query(`insert into staff_push_subscriptions(employee_id,station,endpoint,p256dh,auth) values ($1,'KITCHEN','http://x.test/a',$2,'authauthauth')`, [cook, "p".repeat(40)])), "staff push endpoints must be https");
+ok(await throws(() => db.query(`insert into staff_push_subscriptions(employee_id,station,endpoint,p256dh,auth) values ($1,'CASHIER','https://fcm.googleapis.com/x2',$2,'authauthauth')`, [cook, "p".repeat(40)])), "station must be KITCHEN or BARISTA");
+for (const tbl of ["payment_settlements", "staff_push_subscriptions", "daily_order_counters"]) {
+  const bossRead = await as("authenticated", users.admin, `select * from ${tbl}`);
+  ok((bossRead === "ERR" || bossRead.length === 0) && !(await priv(db, "anon", tbl, "SELECT")) && !(await priv(db, "authenticated", tbl, "SELECT")) && await priv(db, "service_role", tbl, "INSERT"), `${tbl}: server only (no browser access, even for the Boss)`);
+}
+ok(!(await db.query(`select has_function_privilege('anon','settle_orders(uuid,uuid[],text,int,uuid,text)','EXECUTE') v`)).rows[0].v && !(await db.query(`select has_function_privilege('authenticated','settle_orders(uuid,uuid[],text,int,uuid,text)','EXECUTE') v`)).rows[0].v, "browsers can't call settle_orders");
+
+// Coffee options
+const milk11 = (await db.query(`select name_en, name_es, price_delta_cents, is_default from modifier_options where group_id=$1 order by sort`, [milkG])).rows;
+ok(milk11[0].name_en === "Regular Milk" && milk11[0].price_delta_cents === 0 && milk11[0].is_default && milk11.filter((m) => m.is_default).length === 1, "Regular Milk added first, free, the only default", milk11);
+ok(milk11.filter((m) => m.name_en !== "Regular Milk").every((m) => m.price_delta_cents === 50) && milk11.length === 5, "3.25%, Oat, Almond and Soy are +$0.50", milk11);
+ok(milk11.find((m) => m.name_en === "3.25% Milk").name_es === "Leche entera 3.25%", "3.25% reads naturally in Spanish");
+const flav = (await db.query(`select g.min_select, g.max_select, g.name_es, array_agg(o.name_en order by o.sort) opts, sum(o.price_delta_cents)::int p from modifier_groups g join modifier_options o on o.group_id=g.id where g.name_en='Coffee flavour' group by g.id`)).rows;
+ok(flav.length === 1 && flav[0].min_select === 0 && flav[0].max_select === 1 && flav[0].opts.join() === "Hazelnut,Vanilla,Caramel,Pistachio,Banana,Sugar-Free Caramel,Salted Caramel" && flav[0].p === 0, "one optional coffee flavour group, 7 flavours, no charge yet", flav);
+const latte11 = (await db.query(`select g.name_en, l.sort from product_modifier_groups l join modifier_groups g on g.id=l.group_id where l.product_id=$1 order by l.sort`, [pb])).rows;
+ok(latte11.some((g) => g.name_en === "Coffee flavour"), "Latte offers the flavours", latte11);
+ok(latte11.findIndex((g) => g.name_en === "Coffee flavour") < latte11.findIndex((g) => g.name_en === "Milk"), "flavour comes before milk", latte11);
+ok((await db.query(`select count(*)::int c from modifier_options where name_en='Regular Milk'`)).rows[0].c === 1, "re-run added no second Regular Milk");
+ok((await db.query(`select count(*)::int c from modifier_options where archived_at is not null`)).rows[0].c === 0 && (await db.query(`select count(*)::int c from employees where can_edit_prices`)).rows[0].c === 0, "no option archived; nobody can change prices until the Boss allows it");
+
+section("Fresh database: all 11 before the menu is seeded");
 const fresh = new PGlite();
 await fresh.exec(`create role anon; create role authenticated; create role service_role;
   create schema auth; create table auth.users (id uuid primary key);
   create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.uid', true),'')::uuid $$;
   create schema storage; create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
   create publication supabase_realtime;`);
-for (const m of [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds]) await fresh.exec(m);
+for (const m of [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily]) await fresh.exec(m);
 // Like a Supabase project created with "Grant API access to new tables automatically" OFF: no grants but ours.
 ok(await priv(fresh, "anon", "products", "SELECT") && await priv(fresh, "authenticated", "station_tickets", "SELECT") && !(await priv(fresh, "anon", "products", "INSERT")), "fresh project: browsers can read (RLS applies) but not write");
 ok(await priv(fresh, "service_role", "products", "INSERT") && (await fresh.query(`select has_sequence_privilege('service_role','public.order_number_seq','USAGE') v`)).rows[0].v, "fresh project: the server can write and number orders");
 ok(!(await fresh.query(`select has_function_privilege('anon','place_order(jsonb)','EXECUTE') v`)).rows[0].v && (await fresh.query(`select has_function_privilege('anon','current_staff_role()','EXECUTE') v`)).rows[0].v, "fresh project: anon can't call place_order but can evaluate RLS");
-ok((await fresh.query(`select count(*)::int c from modifier_groups`)).rows[0].c === 0, "all 10 apply on an empty database; modifiers come from the seed script, not the migration");
+ok((await fresh.query(`select count(*)::int c from modifier_groups`)).rows[0].c === 0, "all 11 apply on an empty database; modifiers come from the seed script, not the migration");
 ok((await fresh.query(`select count(*)::int c from roles`)).rows[0].c === 3, "roles: ADMIN, KITCHEN, BARISTA");
 const fst = (await fresh.query(`select completed_at, claimed_at, failed_attempts from initial_setup`)).rows;
 ok(fst.length === 1 && fst[0].completed_at === null && fst[0].claimed_at === null && fst[0].failed_attempts === 0, "empty database: initial setup is open (no Boss yet)", fst);
 ok(!(await priv(fresh, "anon", "initial_setup", "SELECT")) && await priv(fresh, "anon", "products", "SELECT"), "fresh project: initial_setup stays private even with default grants");
 ok(!(await priv(fresh, "anon", "push_subscriptions", "SELECT")) && !(await priv(fresh, "authenticated", "push_config", "SELECT")) && await priv(fresh, "service_role", "push_subscriptions", "INSERT"), "fresh project: push tables are server only");
+ok(!(await priv(fresh, "anon", "payment_settlements", "SELECT")) && !(await priv(fresh, "anon", "staff_push_subscriptions", "SELECT")) && !(await priv(fresh, "anon", "daily_order_counters", "SELECT")), "fresh project: settlements, staff push and counters are server only");
 ok(!(await priv(fresh, "anon", "employee_sound_settings", "SELECT")) && await priv(fresh, "service_role", "employee_sound_settings", "INSERT") && (await fresh.query(`select public from storage.buckets where id='staff-sounds'`)).rows[0]?.public === false, "fresh project: personal sounds are server only, bucket private");
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

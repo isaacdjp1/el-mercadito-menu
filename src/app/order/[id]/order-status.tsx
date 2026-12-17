@@ -9,6 +9,8 @@ import { browserFacts, notifSupport } from "@/lib/notif-support";
 import type { Dict, Lang } from "@/lib/i18n";
 import { StatusPill, Wordmark } from "@/components/ui";
 import { LangSwitch } from "@/app/menu/customer-menu";
+import { forgetOrder, rememberOrder } from "@/lib/client/active-orders";
+import { MyOrdersButton } from "@/components/my-orders";
 import { useLang } from "@/lib/client/use-lang";
 
 interface CustomerOrder {
@@ -88,6 +90,16 @@ export function OrderStatusView({ id, token, tableCode }: { id: string; token: s
     };
   }, [load]);
   const now = useNow(15000);
+
+  // Keep this order in the device's "View my order" list while it's active.
+  const o = data?.order;
+  const oKey = o ? `${o.id}|${o.status}|${o.payment_status}|${o.order_number}|${o.table_name}` : "";
+  useEffect(() => {
+    if (!oKey) return;
+    const [oid, st, pay, num, tname] = oKey.split("|");
+    if (st === "CANCELLED" || (st === "COMPLETED" && pay !== "PENDING")) forgetOrder(oid);
+    else rememberOrder({ id: oid, token, number: Number(num), table: tableCode, label: tname.replace(/^\D+/, "") || undefined });
+  }, [oKey, token, tableCode]);
 
   const status = data?.order.status ?? "NEW";
   const stepIdx = STEPS.indexOf(status);
@@ -229,6 +241,8 @@ export function OrderStatusView({ id, token, tableCode }: { id: string; token: s
           )}
         </>
       )}
+      {/* Other orders from this phone (never this one, never anyone else's). */}
+      <MyOrdersButton lang={lang} exclude={id} />
     </main>
   );
 }

@@ -1,4 +1,4 @@
-import type { Order, OrderItem, PayMethod, Station, TableName, TableRow } from "@/lib/types";
+import type { PaymentSettlement, Order, OrderItem, PayMethod, Station, TableName, TableRow } from "@/lib/types";
 
 export interface ConfirmPaymentInput {
   orderId: string;
@@ -93,4 +93,19 @@ export interface Db {
   confirmPayment(input: ConfirmPaymentInput): Promise<Order>;
   /** Atomically marks a PAID order REFUNDED and writes a REFUND ledger row. */
   refundPayment(orderId: string, employeeId: string, reason: string | null): Promise<Order>;
+  /**
+   * Atomically pays several unpaid orders together (one payment row per order,
+   * cash rounding once on the combined amount). Idempotent per requestId.
+   * Throws NOT_PENDING if any order is no longer unpaid (nothing is recorded).
+   */
+  settleOrders(input: SettleOrdersInput): Promise<{ settlement: PaymentSettlement; duplicate: boolean }>;
+}
+
+export interface SettleOrdersInput {
+  requestId: string;
+  orderIds: string[];
+  method: "CASH" | "CARD";
+  receivedCents: number | null;
+  employeeId: string;
+  note: string | null;
 }

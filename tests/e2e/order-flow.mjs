@@ -197,8 +197,8 @@ try {
   r = await sub(C, pgone);
   ok(r.status === 200 && r.data.delivered === false, "an expired subscription (push service answers 410) is not delivered");
   await waitFor(() => pa.inbox.length >= 1 && pb.inbox.length >= 1 && pc.inbox.length >= 1);
-  ok(pa.inbox[0]?.event === "subscribed" && pa.inbox[0]?.title === `Order #${A.orderNumber}`, "decrypted: phone A got 'Order #A' (received + notifications on)", pa.inbox[0]);
-  ok(pc.inbox[0]?.title === `Pedido #${C.orderNumber}` && /Notificaciones activadas/.test(pc.inbox[0].body), "Spanish subscription receives Spanish text", pc.inbox[0]);
+  ok(pa.inbox[0]?.event === "subscribed" && pa.inbox[0]?.title === `Order #${A.orderNumber} received`, "decrypted: phone A got 'Order #A received' (notifications on)", pa.inbox[0]);
+  ok(pc.inbox[0]?.title === `Pedido #${C.orderNumber} recibido` && /Notificaciones activadas/.test(pc.inbox[0].body), "Spanish subscription receives Spanish text", pc.inbox[0]);
   const hdr = pa.raw[0]?.headers ?? {};
   ok(/^vapid t=.+, k=.+/.test(hdr.authorization ?? "") && hdr["content-encoding"] === "aes128gcm" && Number(hdr.ttl) > 0, "sent with VAPID authorization, aes128gcm encryption and a TTL");
   await sleep(700); // the demo database is written to disk shortly after each change

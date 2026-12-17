@@ -34,6 +34,15 @@ export function useLang() {
   return { lang, setLang, t: dict[lang] };
 }
 
+/** Whether this browser has chosen a customer language yet (drives the first-visit welcome). */
+export function useLangChosen() {
+  return useSyncExternalStore(
+    subscribe,
+    () => valid(localStorage.getItem(KEY)),
+    () => true, // server render: no welcome, so returning customers never see a flash
+  );
+}
+
 /** The signed-in employee's saved language (null on sign-in pages). */
 const StaffLangContext = createContext<Lang | null>(null);
 

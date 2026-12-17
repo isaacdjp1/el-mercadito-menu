@@ -4,8 +4,8 @@ import { handle } from "@/lib/server/http";
 
 export async function PATCH(req: Request, ctx: RouteContext<"/api/admin/groups/[id]">) {
   return handle(async () => {
-    await requireStaff(["ADMIN"]);
-    return { result: await upsertGroup((await ctx.params).id, groupSchema.parse(await req.json())) };
+    const staff = await requireStaff(["ADMIN"]);
+    return { result: await upsertGroup((await ctx.params).id, groupSchema.parse(await req.json()), staff) };
   });
 }
 

@@ -15,6 +15,8 @@ type CatProduct = Product & { group_ids: string[]; editable: boolean };
 interface Catalog {
   station: Station;
   canCreate: boolean;
+  canEditText?: boolean;
+  canEditPrices?: boolean;
   categories: { id: string; name_en: string; name_es: string }[];
   products: CatProduct[];
   groups: (ModifierGroup & { options: ModifierOption[] })[];
@@ -34,6 +36,8 @@ export function StationManager({ staff, home, realtime }: { staff: StaffSession;
   const [tab, setTab] = useState<Tab>("availability");
   const [q, setQ] = useState("");
   const [edit, setEdit] = useState<Partial<CatProduct> | null>(null);
+  const [textEdit, setTextEdit] = useState<CatProduct | null>(null);
+  const [optEdit, setOptEdit] = useState<{ groupId: string; option?: ModifierOption } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const nm = (x: { name_en: string; name_es: string }) => pick(x.name_en, x.name_es, lang);
@@ -147,8 +151,15 @@ export function StationManager({ staff, home, realtime }: { staff: StaffSession;
               <h2 className="mb-3 font-semibold">{M.options}</h2>
               <div className="grid gap-4 sm:grid-cols-2">
                 {cat.groups.map((g) => (
-                  <div key={g.id} className="rounded-xl border border-line p-3">
-                    <p className="text-sm font-semibold">{nm(g)}</p>
+                  <div key={g.id} className="min-w-0 rounded-xl border border-line p-3" data-testid="option-group">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-semibold">{nm(g)}</p>
+                      {cat.canEditText && (
+                        <button className="btn-ghost btn-sm" onClick={() => setOptEdit({ groupId: g.id })} data-testid="option-add">
+                          {M.addOption}
+                        </button>
+                      )}
+                    </div>
                     <ul className="mt-1 divide-y divide-line">
                       {g.options.filter(match).map((o) => (
                         <AvailRow
@@ -159,6 +170,8 @@ export function StationManager({ staff, home, realtime }: { staff: StaffSession;
                           busy={busy === o.id}
                           M={M}
                           onChange={(v) => toggle(o.id, `/api/manage/options/${o.id}`, v)}
+                          onEdit={cat.canEditText ? () => setOptEdit({ groupId: g.id, option: o }) : undefined}
+                          editLabel={M.edit}
                         />
                       ))}
                     </ul>
@@ -225,6 +238,13 @@ export function StationManager({ staff, home, realtime }: { staff: StaffSession;
                           {M.remove}
                         </button>
                       </div>
+                    ) : cat.canEditText ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-2">
+                        <button className="btn-ghost btn-sm" onClick={() => setTextEdit(p)} data-testid="edit-text">
+                          {M.editText}
+                        </button>
+                        <span className="text-xs text-ink-4">{M.lockedPrice}</span>
+                      </div>
                     ) : (
                       <p className="mt-1 text-xs text-ink-4">{M.locked}</p>
                     )}
@@ -236,6 +256,28 @@ export function StationManager({ staff, home, realtime }: { staff: StaffSession;
         )}
       </main>
 
+      {textEdit && (
+        <TextForm
+          product={textEdit}
+          onClose={() => setTextEdit(null)}
+          onSaved={async () => {
+            setTextEdit(null);
+            await load();
+          }}
+        />
+      )}
+      {optEdit && cat && (
+        <OptionForm
+          groupId={optEdit.groupId}
+          option={optEdit.option}
+          canEditPrices={!!cat.canEditPrices}
+          onClose={() => setOptEdit(null)}
+          onSaved={async () => {
+            setOptEdit(null);
+            await load();
+          }}
+        />
+      )}
       {edit && cat && (
         <ProductForm
           initial={edit}
@@ -253,13 +295,36 @@ export function StationManager({ staff, home, realtime }: { staff: StaffSession;
   );
 }
 
-function AvailRow({ label, sub, on, busy, onChange, M }: { label: string; sub: string; on: boolean; busy: boolean; onChange: (v: boolean) => void; M: { available: string; unavailable: string } }) {
+function AvailRow({
+  label,
+  sub,
+  on,
+  busy,
+  onChange,
+  M,
+  onEdit,
+  editLabel,
+}: {
+  label: string;
+  sub: string;
+  on: boolean;
+  busy: boolean;
+  onChange: (v: boolean) => void;
+  M: { available: string; unavailable: string };
+  onEdit?: () => void;
+  editLabel?: string;
+}) {
   return (
     <li className="flex items-center justify-between gap-3 py-2.5" data-testid="avail-row">
-      <span className={on ? "" : "text-ink-4 line-through"}>
+      <span className={`min-w-0 break-words ${on ? "" : "text-ink-4 line-through"}`}>
         {label} {sub && <span className="text-xs text-ink-4 tabular-nums">{sub}</span>}
       </span>
-      <span className="flex items-center gap-2 text-xs font-semibold">
+      <span className="flex shrink-0 items-center gap-2 text-xs font-semibold">
+        {onEdit && (
+          <button type="button" className="rounded-full px-2 py-1 text-ink-3 underline" onClick={onEdit} aria-label={`${editLabel}: ${label}`}>
+            {editLabel}
+          </button>
+        )}
         <span className={on ? "text-leaf" : "text-st-cancel"}>{busy ? "…" : on ? M.available : M.unavailable}</span>
         <Toggle checked={on} onChange={onChange} label={label} />
       </span>
@@ -357,7 +422,15 @@ function ProductForm({
           </label>
           <label>
             <span className="label">{M.price}</span>
-            <input className="input tabular-nums" inputMode="decimal" required value={price} onChange={(e) => setPrice(e.target.value)} />
+            <input
+              className="input tabular-nums disabled:opacity-60"
+              inputMode="decimal"
+              required
+              value={price}
+              disabled={!!f.id && !catalog.canEditPrices}
+              onChange={(e) => setPrice(e.target.value)}
+            />
+            {!!f.id && !catalog.canEditPrices && <span className="mt-1 block text-xs text-ink-4">{M.priceNeedsBoss}</span>}
           </label>
           <label>
             <span className="label">{M.category}</span>
@@ -424,6 +497,127 @@ function ProductForm({
             {M.cancel}
           </button>
           <button className="btn-primary" disabled={busy || uploading}>
+            {busy ? <Spinner /> : M.save}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Names and descriptions (EN/ES) of any product of the station. Never the price. */
+function TextForm({ product, onClose, onSaved }: { product: CatProduct; onClose: () => void; onSaved: () => void }) {
+  const { s } = useStaffLang();
+  const M = s.manage;
+  const [f, setF] = useState({ name_en: product.name_en, name_es: product.name_es, description_en: product.description_en ?? "", description_es: product.description_es ?? "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/manage/products/${product.id}/text`, {
+        method: "PATCH",
+        json: { ...f, description_en: f.description_en || null, description_es: f.description_es || null },
+      });
+      onSaved();
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open onClose={onClose} title={M.editText} wide>
+      <form className="grid gap-4 p-4 sm:p-6" onSubmit={submit} data-testid="text-form">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <label>
+            <span className="label">{M.nameEn}</span>
+            <input className="input" required maxLength={80} value={f.name_en} onChange={(e) => setF({ ...f, name_en: e.target.value })} />
+          </label>
+          <label>
+            <span className="label">{M.nameEs}</span>
+            <input className="input" required maxLength={80} value={f.name_es} onChange={(e) => setF({ ...f, name_es: e.target.value })} />
+          </label>
+          <label>
+            <span className="label">{M.descEn}</span>
+            <textarea className="input resize-none" rows={3} maxLength={400} value={f.description_en} onChange={(e) => setF({ ...f, description_en: e.target.value })} />
+          </label>
+          <label>
+            <span className="label">{M.descEs}</span>
+            <textarea className="input resize-none" rows={3} maxLength={400} value={f.description_es} onChange={(e) => setF({ ...f, description_es: e.target.value })} />
+          </label>
+        </div>
+        <p className="text-xs text-ink-4">{M.textNote}</p>
+        {error && <p className="rounded-xl bg-st-cancel-bg p-3 text-sm text-st-cancel">{error}</p>}
+        <div className="flex justify-end gap-2 border-t border-line pt-5">
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            {M.cancel}
+          </button>
+          <button className="btn-primary" disabled={busy}>
+            {busy ? <Spinner /> : M.save}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Rename or add an option of the station (e.g. a flavour or a milk); price only with permission. */
+function OptionForm({
+  groupId,
+  option,
+  canEditPrices,
+  onClose,
+  onSaved,
+}: {
+  groupId: string;
+  option?: ModifierOption;
+  canEditPrices: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { s } = useStaffLang();
+  const M = s.manage;
+  const [f, setF] = useState({ name_en: option?.name_en ?? "", name_es: option?.name_es ?? "" });
+  const [price, setPrice] = useState(toDollars(option?.price_delta_cents ?? 0));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const json = { ...f, ...(canEditPrices ? { price_delta_cents: toCents(price) } : {}) };
+      await api(option ? `/api/manage/options/${option.id}` : `/api/manage/groups/${groupId}/options`, { method: option ? "PATCH" : "POST", json });
+      onSaved();
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal open onClose={onClose} title={option ? M.editOption : M.addOption}>
+      <form className="grid gap-4 p-4 sm:p-6" onSubmit={submit} data-testid="option-form">
+        <label>
+          <span className="label">{M.nameEn}</span>
+          <input className="input" required maxLength={60} value={f.name_en} onChange={(e) => setF({ ...f, name_en: e.target.value })} />
+        </label>
+        <label>
+          <span className="label">{M.nameEs}</span>
+          <input className="input" required maxLength={60} value={f.name_es} onChange={(e) => setF({ ...f, name_es: e.target.value })} />
+        </label>
+        <label>
+          <span className="label">{M.optionPrice}</span>
+          <input className="input tabular-nums disabled:opacity-60" inputMode="decimal" value={price} disabled={!canEditPrices} onChange={(e) => setPrice(e.target.value)} />
+          {!canEditPrices && <span className="mt-1 block text-xs text-ink-4">{M.priceNeedsBoss}</span>}
+        </label>
+        {error && <p className="rounded-xl bg-st-cancel-bg p-3 text-sm text-st-cancel">{error}</p>}
+        <div className="flex justify-end gap-2 border-t border-line pt-5">
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            {M.cancel}
+          </button>
+          <button className="btn-primary" disabled={busy}>
             {busy ? <Spinner /> : M.save}
           </button>
         </div>

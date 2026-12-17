@@ -5,6 +5,7 @@ import { api } from "@/lib/client/hooks";
 import { playAlert, previewUrl, setPrefs, unlockAudio, useSoundState } from "@/lib/client/sound";
 import { useStaffLang } from "@/lib/client/use-lang";
 import { Modal } from "./ui";
+import { StaffPushToggle } from "./staff-push-toggle";
 
 const MAX_BYTES = 3 * 1024 * 1024;
 const MAX_SECONDS = 5;
@@ -219,6 +220,8 @@ export function MySoundPanel({
             {msg.text}
           </p>
         )}
+
+        <StaffPushToggle />
 
         <div className="grid gap-1 text-xs text-ink-3">
           <p>{N.deviceOnly}</p>

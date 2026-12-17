@@ -239,6 +239,7 @@ export function StaffAdmin({ realtime, meId }: { realtime: RealtimeConfig; meId:
                     {r.can_reassign && <span>{A.canReassign}</span>}
                     {r.role === "BARISTA" && <span>{A.canTakePayments}</span>}
                     {r.role !== "ADMIN" && r.can_manage_promotions && <span>{A.canManagePromotions}</span>}
+                    {r.role !== "ADMIN" && r.can_edit_prices && <span>{A.canEditPrices}</span>}
                   </div>
                 </td>
                 <td className="px-4 py-3">
@@ -403,6 +404,7 @@ export function AccountForm({
     can_reassign: emp?.can_reassign ?? false,
     can_manage_products: emp?.can_manage_products ?? true,
     can_manage_promotions: emp?.can_manage_promotions ?? false,
+    can_edit_prices: emp?.can_edit_prices ?? false,
     preferred_language: (emp?.preferred_language ?? "en") as "en" | "es",
     active: emp?.active ?? true,
     mode: "password" as "password" | "invite",
@@ -427,6 +429,7 @@ export function AccountForm({
       can_reassign: f.can_reassign,
       can_manage_products: f.can_manage_products,
       can_manage_promotions: f.can_manage_promotions,
+      can_edit_prices: f.can_edit_prices,
       preferred_language: f.preferred_language,
     };
     try {
@@ -528,6 +531,15 @@ export function AccountForm({
               <span className="block text-xs text-ink-3">{A.canManagePromotionsHint}</span>
             </span>
             <Toggle checked={f.can_manage_promotions} onChange={(v) => setF({ ...f, can_manage_promotions: v })} label={A.canManagePromotions} />
+          </label>
+        )}
+        {f.role !== "ADMIN" && (
+          <label className="flex items-center justify-between gap-3 rounded-xl bg-paper p-3 text-sm">
+            <span>
+              <b>{A.canEditPrices}</b>
+              <span className="block text-xs text-ink-3">{A.canEditPricesHint}</span>
+            </span>
+            <Toggle checked={f.can_edit_prices} onChange={(v) => setF({ ...f, can_edit_prices: v })} label={A.canEditPrices} />
           </label>
         )}
         <fieldset>
