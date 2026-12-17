@@ -55,6 +55,12 @@ Demo data is reset to a clean state (6 accounts, 6 tables, menu, no orders, paym
   payments unchanged, all 3 payments marked tax applied, no order with tax removed; new columns and both
   checks present; `confirm_payment_v2` server only (security definer, not callable by browsers); old
   `confirm_payment` kept. Backup can be dropped after review: `drop schema backup_20261225 cascade;`
+- [x] Migration 13 `supabase/migrations/20261226000000_bar_order_type.sql` (BAR QR order type) applied
+  2026-12-17 before the code was deployed, after a backup of orders, station_tickets and order_items in the
+  private schema `backup_20261226` (RLS on). Verified byte-for-byte (SHA-256 fc66e731…); 7 orders, tickets
+  and items unchanged, no historical order has a type, check constraint present, `place_order` stores the
+  type and is still server-only. Production already has an active table named `BAR` (No. 9).
+  Backup can be dropped after review: `drop schema backup_20261226 cascade;`
 - [ ] Staff devices: each Barista / Kitchen phone → ☰ → sound → "Notifications on this device" (iPhone: from
   the Home Screen app). Delivery to a real phone must be checked on the device itself.
 - [ ] Boss: price modifiers/flavours as wanted in Admin → Menu; grant "Can change prices" only to whom it
