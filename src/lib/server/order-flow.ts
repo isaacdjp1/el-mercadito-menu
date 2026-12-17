@@ -301,6 +301,7 @@ export async function recentBoard(opts: { date?: string } = {}) {
         table_id: o.table_id,
         table_name: o.table_name,
         table_number: tables.find((t) => t.id === o.table_id)?.number ?? null,
+        order_type: o.order_type ?? null,
         customer_name: o.customer_name,
         status: o.status,
         payment_status: o.payment_status,

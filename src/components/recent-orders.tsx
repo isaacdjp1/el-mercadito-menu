@@ -12,7 +12,7 @@ import { useStaffLang } from "@/lib/client/use-lang";
 import { localized } from "@/lib/localized";
 import { owed, previewSettlement, summarizeTable, type TableState } from "@/lib/settlement";
 import { shortBusinessDate } from "@/lib/business-date";
-import { Modal, StatusPill } from "./ui";
+import { Modal, OrderTypeBadge, StatusPill } from "./ui";
 import { ConfirmPayment } from "./cashier";
 import { PayBadge } from "./order-controls";
 
@@ -184,6 +184,7 @@ export function RecentOrders({ staff, realtime, date, toast }: { staff: StaffSes
                         <span className="text-xs text-ink-3 tabular-nums">{clock(o.created_at)}</span>
                         {o.business_date !== data.businessDate && <span className="rounded bg-paper px-1.5 text-[11px] text-ink-3">{R.olderUnpaid} · {shortBusinessDate(o.business_date, lang)}</span>}
                         <StatusPill status={o.status as Status} label={L.status[o.status as Status]} />
+                        <OrderTypeBadge type={o.order_type} />
                         <PayBadge status={o.payment_status} method={o.paid_method} />
                         <span className="ml-auto font-semibold tabular-nums">{money(o.paid_amount_cents ?? o.total_cents)}</span>
                         {canPay && due > 0 && (
@@ -319,7 +320,7 @@ function SettleDialog({ orders, onClose, onDone }: { orders: RecentOrder[]; onCl
             return (
               <li key={o.id} className="flex items-center justify-between gap-3 py-2">
                 <span>
-                  <b className="tabular-nums">#{o.order_number}</b> <span className="text-ink-3">· {o.table_name.replace(/^Table/, L.common.table)}</span>
+                  <b className="tabular-nums">#{o.order_number}</b> <span className="text-ink-3">· {o.table_name.replace(/^Table/, L.common.table)}</span> <OrderTypeBadge type={o.order_type} />
                 </span>
                 <span className="tabular-nums">{money(o.subtotal_cents + o.tax_cents)}</span>
               </li>

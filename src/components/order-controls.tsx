@@ -7,7 +7,7 @@ import { etaOf, readyClock } from "@/lib/eta";
 import { api, clock, elapsed } from "@/lib/client/hooks";
 import { useStaffLang } from "@/lib/client/use-lang";
 import { localized } from "@/lib/localized";
-import { Modal, StatusPill } from "./ui";
+import { Modal, OrderTypeBadge, StatusPill } from "./ui";
 import { ConfirmPayment } from "./cashier";
 
 export interface CounterData {
@@ -186,6 +186,11 @@ export function CounterView({ data, staff, reload, toast }: { data: CounterData 
                         {clock(o.created_at)} · {elapsed(o.created_at, Date.now())}
                         {o.customer_name ? ` · ${o.customer_name}` : ""}
                       </p>
+                      {o.order_type && (
+                        <p className="mt-1">
+                          <OrderTypeBadge type={o.order_type} />
+                        </p>
+                      )}
                     </div>
                     <div className="flex flex-col items-end gap-1">
                       <StatusPill status={o.status as Status} label={o.status === "NEW" ? F.pendingAcceptance : L.status[o.status as Status]} />

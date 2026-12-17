@@ -1,4 +1,5 @@
 import "server-only";
+import { ORDER_TYPES, type OrderType } from "@/lib/order-type";
 import { msByDay } from "./timeclock";
 import { z } from "zod";
 import { RESTAURANT } from "@/lib/config";
@@ -160,6 +161,16 @@ export async function analytics(q: AnalyticsQuery) {
     if (p.method === "CASH") row.cash += s * p.amount_cents;
     else row.card += s * p.amount_cents;
   }
+  // ── BAR QR: For Here vs Takeaway (orders carrying a type only; never part of the totals checks) ──
+  const typeRows = new Map<OrderType, { ids: Set<string>; collected: number }>();
+  for (const p of inRange) {
+    const o = orderById.get(p.order_id);
+    if (!o?.order_type) continue;
+    const r = typeRows.get(o.order_type) ?? typeRows.set(o.order_type, { ids: new Set(), collected: 0 }).get(o.order_type)!;
+    if (p.kind !== "REFUND") r.ids.add(o.id);
+    r.collected += (p.kind === "REFUND" ? -1 : 1) * p.amount_cents;
+  }
+  const byOrderType = ORDER_TYPES.filter((t) => typeRows.has(t)).map((t) => ({ type: t, orders: typeRows.get(t)!.ids.size, collected: typeRows.get(t)!.collected }));
   const byTable = [...tableRows.values()]
     .map((r) => ({
       table_id: r.table_id,
@@ -276,6 +287,7 @@ export async function analytics(q: AnalyticsQuery) {
     methods: { CASH: byMethod("CASH"), CARD: byMethod("CARD") },
     series,
     byTable,
+    byOrderType,
     products: productRows,
     categories: [...catMap.values()].sort((a, b) => b.revenue - a.revenue),
     extras: extrasRows,

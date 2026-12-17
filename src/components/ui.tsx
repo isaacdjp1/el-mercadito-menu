@@ -1,4 +1,5 @@
 "use client";
+import { ORDER_TYPE_LABEL, orderTypeBilingual, type OrderType } from "@/lib/order-type";
 import { useEffect, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Status } from "@/lib/types";
@@ -28,6 +29,24 @@ export const STATUS_BORDER: Record<Status, string> = {
   COMPLETED: "border-t-st-done",
   CANCELLED: "border-t-st-cancel",
 };
+
+/** BAR QR orders: "Takeaway / Para Llevar" (stands out) or "For Here / Para Aquí". `lang` = one language only (customers). */
+export function OrderTypeBadge({ type, lang, big }: { type: OrderType | null | undefined; lang?: "en" | "es"; big?: boolean }) {
+  if (!type) return null;
+  const label = lang ? ORDER_TYPE_LABEL[lang][type] : orderTypeBilingual(type);
+  return (
+    <span
+      data-testid="order-type-badge"
+      data-type={type}
+      className={`inline-flex max-w-full items-center gap-1 rounded-full font-bold ring-1 ring-inset ${
+        type === "TAKEAWAY" ? "bg-amber-100 text-amber-900 ring-amber-300" : "bg-leaf-l text-leaf-dp ring-leaf/40"
+      } ${big ? "px-3 py-1 text-sm" : "px-2 py-0.5 text-[0.7rem]"}`}
+    >
+      <span aria-hidden>{type === "TAKEAWAY" ? "🛍" : "🍽"}</span>
+      <span className="min-w-0 break-words">{label}</span>
+    </span>
+  );
+}
 
 export function StatusPill({ status, label, big }: { status: Status; label?: string; big?: boolean }) {
   return (

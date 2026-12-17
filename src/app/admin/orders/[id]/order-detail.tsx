@@ -5,7 +5,7 @@ import type { RealtimeConfig } from "@/lib/server/env";
 import type { Order, OrderActivity, OrderItem, Payment, StaffSession, StationTicket } from "@/lib/types";
 import { formatCents } from "@/lib/config";
 import { api, clock, elapsed, useLive } from "@/lib/client/hooks";
-import { Modal, StationBadge, StatusPill } from "@/components/ui";
+import { Modal, OrderTypeBadge, StationBadge, StatusPill } from "@/components/ui";
 import { PageHeader } from "../../shell";
 import { ConfirmPayment, MethodBadge, RefundDialog } from "@/components/cashier";
 import { useStaffLang } from "@/lib/client/use-lang";
@@ -55,6 +55,7 @@ export function OrderDetail({ id, realtime, staff }: { id: string; realtime: Rea
         actions={
           <>
             <StatusPill status={o.status} label={L.status[o.status]} big />
+            <OrderTypeBadge type={o.order_type} big />
             {open && (
               <button className="btn-danger btn-sm" onClick={() => setCancelOpen(true)}>
                 {O.cancel}

@@ -503,6 +503,7 @@ export async function overview() {
       id: o.id,
       order_number: o.order_number,
       table_name: o.table_name,
+      order_type: o.order_type ?? null,
       status: o.status,
       created_at: o.created_at,
       total_cents: o.total_cents,

@@ -41,7 +41,7 @@ export function MySoundPanel({
   const M = s.mySound;
   const N = s.notify;
   const S = s.sound;
-  const { volume, muted } = useSoundState();
+  const { volume, muted, lastAlert } = useSoundState();
   const [chosen, setChosen] = useState<{ file: File; url: string; seconds: number | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -145,6 +145,14 @@ export function MySoundPanel({
           </div>
         </div>
 
+        {lastAlert && (
+          <p className="rounded-xl bg-paper px-3.5 py-2.5 text-xs text-ink-3" data-testid="last-alert" data-source={lastAlert.source} data-fallback={lastAlert.fallback ?? ""}>
+            <span className="font-semibold text-ink-2">{M.lastAlert}:</span>{" "}
+            {{ custom: M.lastCustom, default: M.lastDefault, muted: M.lastMuted, blocked: M.lastBlocked }[lastAlert.source]}
+            {lastAlert.fallback === "unavailable" && <span className="mt-0.5 block text-amber-800">{M.lastUnavailable}</span>}
+          </p>
+        )}
+
         <label className="block">
           <span className="flex items-center justify-between text-sm font-semibold">
             <span>{N.volume}</span>
@@ -207,6 +215,7 @@ export function MySoundPanel({
             </div>
           )}
           <p className="mt-3 text-xs text-ink-3">{M.limits}</p>
+          <p className="mt-1.5 text-xs text-ink-3" data-testid="sound-background-note">{M.background}</p>
         </div>
 
         {view?.sound && (

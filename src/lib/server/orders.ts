@@ -1,4 +1,5 @@
 import "server-only";
+import { isBarTable, orderTypeBilingual } from "@/lib/order-type";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { MAX_ITEM_QTY, MAX_LINES_PER_ORDER } from "@/lib/config";
@@ -41,6 +42,8 @@ export const placeOrderSchema = z
     clientRequestId: z.string().uuid(),
     language: z.enum(["en", "es"]).default("en"),
     customerName: z.string().trim().max(60).optional().nullable(),
+    /** Asked only on the BAR QR code; ignored for regular tables. */
+    orderType: z.enum(["DINE_IN", "TAKEAWAY"]).optional().nullable(),
     notes: z.string().trim().max(300).optional().nullable(),
     items: z
       .array(
@@ -91,6 +94,10 @@ export async function placeOrder(body: PlaceOrderBody) {
   const table = (await d.select("dining_tables", { code: body.tableCode }))[0];
   if (!table || table.archived_at) throw new HttpError(404, "Unknown table", "TABLE_NOT_FOUND");
   if (!table.active) throw new HttpError(409, "This table is not taking orders", "TABLE_INACTIVE");
+  // BAR QR: the customer must say "For Here" or "Takeaway". Regular tables never carry one.
+  const bar = isBarTable(table.name);
+  if (bar && !body.orderType) throw new HttpError(400, "Choose For Here or Takeaway", "ORDER_TYPE_REQUIRED");
+  const orderType = bar ? body.orderType! : null;
 
   type ProductLine = Extract<(typeof body.items)[number], { productId: string }>;
   type ExtraLine = Extract<(typeof body.items)[number], { extraId: string }>;
@@ -271,12 +278,13 @@ export async function placeOrder(body: PlaceOrderBody) {
       payment_method_selected: null,
       public_token: randomBytes(18).toString("base64url"),
       client_request_id: body.clientRequestId,
+      order_type: orderType,
     },
     items,
   });
   if (!duplicate)
     for (const station of new Set(items.map((i) => i.station)))
-      notifyStaff({ station }, { kind: "new", station, order: order.order_number, table: table.name });
+      notifyStaff({ station }, { kind: "new", station, order: order.order_number, table: orderType ? `${table.name} · ${orderTypeBilingual(orderType)}` : table.name });
   return { orderId: order.id, orderNumber: order.order_number, businessDate: order.business_date, token: order.public_token, duplicate };
 }
 
@@ -337,6 +345,7 @@ export async function getCustomerOrder(id: string, token: string) {
       id: order.id,
       order_number: order.order_number,
       table_name: order.table_name,
+      order_type: order.order_type ?? null,
       status: order.status,
       created_at: order.created_at,
       subtotal_cents: order.subtotal_cents,
@@ -410,6 +419,7 @@ export async function getStationBoard(station: Station) {
       payment_method_selected: o?.payment_method_selected ?? null,
       payment_status: o?.payment_status ?? "PENDING",
       paid_method: o?.paid_method ?? null,
+      order_type: o?.order_type ?? null,
       order_status: o?.status ?? t.status,
       order_accepted_at: o?.accepted_at ?? null,
       prep_minutes: o?.prep_minutes ?? null,

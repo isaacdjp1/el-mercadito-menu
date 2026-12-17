@@ -1,4 +1,5 @@
 "use client";
+import { OrderTypeBadge } from "@/components/ui";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Bar,
@@ -201,6 +202,21 @@ export function Analytics({ realtime }: { realtime: RealtimeConfig }) {
               <Card title={A.byMethod}>
                 <MethodCompare d={d} money={money} />
               </Card>
+
+              {d.byOrderType.length > 0 && (
+                <Card title={A.byOrderType}>
+                  <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2" data-testid="by-order-type">
+                    {d.byOrderType.map((r) => (
+                      <li key={r.type} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl bg-paper px-3.5 py-2.5">
+                        <OrderTypeBadge type={r.type} />
+                        <span className="text-sm text-ink-3 tabular-nums">
+                          {s.common.orders}: {r.orders} · <b className="whitespace-nowrap text-ink">{money(r.collected)}</b>
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              )}
 
               <Card title={A.byTable}>
                 <TableRevenue rows={d.byTable} money={money} tableWord={s.common.table} labels={{ cash: A.cash, card: A.card }} />

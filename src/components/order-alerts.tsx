@@ -4,7 +4,7 @@ import type { RealtimeConfig } from "@/lib/server/env";
 import type { Station, TicketView } from "@/lib/types";
 import { diffTickets, type NotifyEvent, type SeenMap } from "@/lib/notify-diff";
 import { api, useLive } from "@/lib/client/hooks";
-import { getPrefs, playAlert, setPrefs, setSoundOwner, unlockAudio, useSoundState } from "@/lib/client/sound";
+import { getPrefs, loadSound as decodeSound, playAlert, setPrefs, setSoundOwner, unlockAudio, useSoundState } from "@/lib/client/sound";
 import type { MySoundView } from "@/lib/server/my-sound";
 import { MySoundPanel } from "./my-sound";
 import { useStaffLang } from "@/lib/client/use-lang";
@@ -44,6 +44,8 @@ export function useOrderAlerts(station: Station, staffId: string, realtime: Real
     setMySound(v);
     soundUrlRef.current = v.sound?.url ?? v.restaurant?.url ?? null;
     setSoundUrl(soundUrlRef.current);
+    // Decode it now, so the first order plays it at once (and a broken file is known early).
+    if (soundUrlRef.current) decodeSound(soundUrlRef.current).catch(() => {});
     const local = getPrefs();
     const volume = v.volume_pct / 100;
     if (local.volume !== volume || local.muted !== v.muted) setPrefs({ volume, muted: v.muted });

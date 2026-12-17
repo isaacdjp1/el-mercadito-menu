@@ -12,6 +12,8 @@ import { useLang, useLangChosen } from "@/lib/client/use-lang";
 import { rememberOrder } from "@/lib/client/active-orders";
 import { MyOrdersButton } from "@/components/my-orders";
 import { WelcomeScreen } from "@/components/welcome";
+import { OrderTypeScreen } from "@/components/order-type-screen";
+import { ORDER_TYPE_LABEL, ORDER_TYPES, type OrderType } from "@/lib/order-type";
 
 type Product = MenuData["categories"][number]["products"][number];
 type Extra = MenuData["extras"][number];
@@ -46,12 +48,15 @@ export function CustomerMenu({
   tableCode,
   tableName,
   tableNumber,
+  bar = false,
   menu: initialMenu,
   realtime,
 }: {
   tableCode: string;
   tableName: string;
   tableNumber: number;
+  /** The BAR QR code: ask "For Here" or "Takeaway" before the menu. */
+  bar?: boolean;
   menu: MenuData;
   realtime: RealtimeConfig;
 }) {
@@ -59,6 +64,24 @@ export function CustomerMenu({
   const langChosen = useLangChosen();
   const router = useRouter();
   const cartKey = `em_cart_${tableCode}`;
+  // BAR only. Kept for this browser tab (each customer's own phone), so a reload keeps it.
+  const typeKey = `em_order_type_${tableCode}`;
+  const [orderType, setOrderTypeState] = useState<OrderType | null>(null);
+  const [typeLoaded, setTypeLoaded] = useState(false);
+  const [typeOpen, setTypeOpen] = useState(false);
+  useEffect(() => {
+    if (!bar) return;
+    const v = sessionStorage.getItem(typeKey) as OrderType | null;
+    // Read once after mount (sessionStorage does not exist on the server).
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setOrderTypeState(v && ORDER_TYPES.includes(v) ? v : null);
+    setTypeLoaded(true);
+  }, [bar, typeKey]);
+  const chooseOrderType = (v: OrderType) => {
+    sessionStorage.setItem(typeKey, v);
+    setOrderTypeState(v);
+    setTypeOpen(false);
+  };
   const [menu, setMenu] = useState(initialMenu);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -152,6 +175,8 @@ export function CustomerMenu({
   const popupShown = useRef(false);
   useEffect(() => {
     if (!loaded || popupShown.current) return;
+    // BAR QR: offers come after the customer has chosen For Here / Takeaway.
+    if (bar && !orderType) return;
     popupShown.current = true;
     const mode = menu.promo_popup.mode;
     if (mode === "off") return;
@@ -164,7 +189,7 @@ export function CustomerMenu({
     const ids = (menu.promo_popup.sequence ? candidates : candidates.slice(0, 1)).map((p) => p.id);
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setPopup({ ids, i: 0 });
-  }, [loaded, menu.promo_popup, menu.promotions]);
+  }, [loaded, menu.promo_popup, menu.promotions, bar, orderType]);
 
   const orderPromo = (pr: PromotionView) => {
     setPopup(null);
@@ -254,10 +279,23 @@ export function CustomerMenu({
           <SocialLinks lang={lang} />
           {/* Below 400 px the table and language move to their own row so nothing is squeezed. */}
           <div className="flex min-w-0 basis-full items-center justify-between gap-2 min-[400px]:basis-auto min-[400px]:justify-end">
-            <span className="min-w-0 truncate rounded-full bg-ink px-3 py-1 text-xs font-semibold text-snow">
-              {t.table} {tableNumber}
-              {tableName !== `Table ${tableNumber}` && <span className="font-normal opacity-70"> · {tableName}</span>}
-            </span>
+            {bar ? (
+              <button
+                type="button"
+                onClick={() => setTypeOpen(true)}
+                className="min-w-0 truncate rounded-full bg-ink px-3 py-1 text-xs font-semibold text-snow"
+                data-testid="bar-chip"
+                aria-label={`${tableName} · ${t.orderTypeLabel}: ${orderType ? ORDER_TYPE_LABEL[lang][orderType] : "—"} · ${t.orderTypeChange}`}
+              >
+                {tableName}
+                {orderType && <span className="font-normal opacity-80"> · {ORDER_TYPE_LABEL[lang][orderType]} ✎</span>}
+              </button>
+            ) : (
+              <span className="min-w-0 truncate rounded-full bg-ink px-3 py-1 text-xs font-semibold text-snow">
+                {t.table} {tableNumber}
+                {tableName !== `Table ${tableNumber}` && <span className="font-normal opacity-70"> · {tableName}</span>}
+              </span>
+            )}
             <LangSwitch lang={lang} setLang={setLang} />
           </div>
         </div>
@@ -432,6 +470,9 @@ export function CustomerMenu({
 
       {!cartOpen && <MyOrdersButton lang={lang} raised={count > 0} />}
       {!langChosen && <WelcomeScreen onChoose={setLang} />}
+      {bar && langChosen && typeLoaded && (!orderType || typeOpen) && (
+        <OrderTypeScreen t={t} current={orderType} onChoose={chooseOrderType} onClose={orderType ? () => setTypeOpen(false) : undefined} />
+      )}
 
       <CartSheet
         open={cartOpen}
@@ -447,6 +488,8 @@ export function CustomerMenu({
         taxBps={menu.tax_rate_bps}
         taxLabel={menu.tax_label}
         tableCode={tableCode}
+        orderType={bar ? orderType : null}
+        onChangeOrderType={bar ? () => setTypeOpen(true) : undefined}
         onFailed={refresh}
         onPlaced={(r) => {
           setCart([]);
@@ -1081,6 +1124,8 @@ function CartSheet({
   taxBps,
   taxLabel,
   tableCode,
+  orderType,
+  onChangeOrderType,
   onPlaced,
   onFailed,
 }: {
@@ -1097,6 +1142,8 @@ function CartSheet({
   taxBps: number;
   taxLabel: string;
   tableCode: string;
+  orderType: OrderType | null;
+  onChangeOrderType?: () => void;
   onPlaced: (r: { orderId: string; token: string; orderNumber: number }) => void;
   onFailed: () => void;
 }) {
@@ -1118,6 +1165,7 @@ function CartSheet({
 
   const submit = async () => {
     if (busy) return;
+    if (onChangeOrderType && !orderType) return onChangeOrderType(); // BAR: choose first
     setBusy(true);
     setError(null);
     try {
@@ -1129,6 +1177,7 @@ function CartSheet({
           language: lang,
           customerName: customerName.trim() || null,
           notes: notes.trim() || null,
+          ...(orderType ? { orderType } : {}),
           items: cart.map((l) =>
             l.kind === "extra"
               ? { extraId: l.extraId, quantity: l.quantity, notes: l.notes || null }
@@ -1225,6 +1274,17 @@ function CartSheet({
 
         {cart.length > 0 && (
           <>
+            {onChangeOrderType && (
+              <div className="mt-4 flex min-w-0 items-center justify-between gap-3 rounded-2xl bg-paper px-4 py-3" data-testid="cart-order-type">
+                <span className="min-w-0">
+                  <span className="block text-xs font-semibold text-ink-4">{t.orderTypeLabel}</span>
+                  <span className="block font-semibold break-words">{orderType ? ORDER_TYPE_LABEL[lang][orderType] : "—"}</span>
+                </span>
+                <button type="button" className="btn-ghost btn-sm shrink-0" onClick={onChangeOrderType}>
+                  {t.orderTypeChange}
+                </button>
+              </div>
+            )}
             <div className="mt-4 grid gap-3">
               <input className="input" placeholder={t.yourName} value={customerName} maxLength={60} onChange={(e) => setCustomerName(e.target.value)} />
               <textarea className="input resize-none" rows={2} placeholder={t.orderNotes} value={notes} maxLength={300} onChange={(e) => setNotes(e.target.value)} />

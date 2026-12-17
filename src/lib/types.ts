@@ -1,5 +1,6 @@
 // Shared domain types. Column names match the Postgres schema in
 // supabase/migrations so the same rows flow through demo and Supabase modes.
+import type { OrderType } from "./order-type";
 
 export type Role = "ADMIN" | "KITCHEN" | "BARISTA";
 export const ROLES: Role[] = ["ADMIN", "KITCHEN", "BARISTA"];
@@ -304,6 +305,8 @@ export interface Order {
   tax_waived_cents?: number;
   tax_waived_by?: string | null;
   tax_waived_reason?: string | null;
+  /** BAR QR orders only: "For Here" or "Takeaway". null for regular tables and older orders. */
+  order_type?: OrderType | null;
 }
 
 /** A browser push endpoint for one order (server only). */
@@ -552,6 +555,8 @@ export interface TicketView extends StationTicket {
   payment_method_selected: PayMethod | null;
   payment_status: PaymentStatus;
   paid_method: PayMethod | null;
+  /** BAR QR orders: "For Here" / "Takeaway"; null for regular tables. */
+  order_type: OrderType | null;
   /** The whole order (all stations): status, acceptance and preparation estimate. */
   order_status: Status;
   order_accepted_at: string | null;

@@ -5,7 +5,7 @@ import type { RealtimeConfig } from "@/lib/server/env";
 import type { Order, Station, Status } from "@/lib/types";
 import { formatCents } from "@/lib/config";
 import { api, clock, useLive } from "@/lib/client/hooks";
-import { Empty, StationBadge, StatusPill } from "@/components/ui";
+import { Empty, OrderTypeBadge, StationBadge, StatusPill } from "@/components/ui";
 import { PageHeader } from "../shell";
 import { useStaffLang } from "@/lib/client/use-lang";
 import { shortBusinessDate } from "@/lib/business-date";
@@ -159,7 +159,14 @@ export function OrdersAdmin({
                     {clock(o.created_at)}
                     {o.business_date && <span className="block text-[11px] text-ink-4">{shortBusinessDate(o.business_date, lang)}</span>}
                   </td>
-                  <td className="px-4 py-3 font-medium whitespace-nowrap">{o.table_name}</td>
+                  <td className="px-4 py-3 font-medium whitespace-nowrap">
+                    {o.table_name}
+                    {o.order_type && (
+                      <span className="mt-0.5 block">
+                        <OrderTypeBadge type={o.order_type} />
+                      </span>
+                    )}
+                  </td>
                   <td className="px-4 py-3">
                     <StatusPill status={o.status} />
                   </td>

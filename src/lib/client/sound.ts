@@ -5,9 +5,12 @@ import { useSyncExternalStore } from "react";
  * New-order sounds in the browser.
  *
  * What actually happens (documented in the README too):
- * - Sounds play while a staff screen is open, including in a background tab
- *   or behind other windows. Nothing can play when the browser/app is fully
- *   closed or the device is asleep: there is no push/background audio.
+ * - Sounds (the employee's MP3 included) play while a staff screen is open,
+ *   including in a background tab or behind other windows on a computer.
+ *   When the app is closed, in the background on a phone, or the phone is
+ *   locked, only a push notification can arrive, and the browser / operating
+ *   system plays ITS OWN notification sound: the Web Push standard has no way
+ *   to choose a custom sound (Chrome, Safari and iOS all ignore one).
  * - Browsers block audio until the person interacts with the page once. Any
  *   tap on the screen unlocks it; until then the board shows a clear
  *   "Turn on order sounds" button.
@@ -71,7 +74,16 @@ const isUnlocked = () => unlocked;
 
 function audioCtx() {
   if (typeof window === "undefined") return null;
-  ctx ??= new AudioContext();
+  if (!ctx) {
+    // iOS 17+: let alerts play even with the ring/silent switch on, like a media app.
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    if (session) {
+      try {
+        session.type = "playback";
+      } catch {}
+    }
+    ctx = new AudioContext();
+  }
   return ctx;
 }
 
@@ -82,6 +94,15 @@ export async function unlockAudio() {
     if (c && c.state !== "running") await c.resume();
   } catch {}
   const ok = c?.state === "running";
+  if (ok && c && !unlocked) {
+    // Older iOS also needs one sound started inside the tap: a silent sample.
+    try {
+      const src = c.createBufferSource();
+      src.buffer = c.createBuffer(1, 1, 22050);
+      src.connect(c.destination);
+      src.start();
+    } catch {}
+  }
   if (ok !== unlocked) {
     unlocked = ok;
     notify();
@@ -128,18 +149,73 @@ function updateTone(volume: number) {
   return true;
 }
 
-let current: HTMLAudioElement | null = null;
+/**
+ * Custom MP3s are decoded once and played through the Web Audio context that
+ * the employee's first tap unlocked. A plain `new Audio(url).play()` is NOT
+ * enough: iPhone/iPad Safari (and installed Home Screen apps) only let a media
+ * element start inside a tap, so when an order arrived later the play was
+ * refused and the board fell back to the default chime, although the "Test"
+ * button (a tap) played the custom file fine. Web Audio, once unlocked, can
+ * play at any time, and its gain node also makes the volume work on iOS, where
+ * an audio element's volume is fixed.
+ */
+const buffers = new Map<string, Promise<AudioBuffer>>();
+/** Fetches and decodes an MP3 (cached per URL). Rejects if it is missing or not audio. */
+export function loadSound(url: string) {
+  let p = buffers.get(url);
+  if (!p) {
+    p = (async () => {
+      const c = audioCtx();
+      if (!c) throw new Error("No audio");
+      const res = await fetch(url, { credentials: "same-origin" });
+      if (!res.ok) throw new Error(`Sound file unavailable (${res.status})`);
+      return await c.decodeAudioData(await res.arrayBuffer());
+    })();
+    buffers.set(url, p);
+    p.catch(() => buffers.delete(url)); // try again next time (e.g. after a network blip)
+  }
+  return p;
+}
+
+let current: { stop: () => void } | null = null;
+function playBuffer(buffer: AudioBuffer, volume: number) {
+  const c = audioCtx();
+  if (!c || c.state !== "running") return false;
+  current?.stop();
+  const src = c.createBufferSource();
+  const g = c.createGain();
+  src.buffer = buffer;
+  g.gain.value = volume;
+  src.connect(g).connect(c.destination);
+  src.start();
+  current = { stop: () => { try { src.stop(); } catch {} } };
+  return true;
+}
+
+/** What the last alert actually played, for the sound panel and tests. */
+export interface AlertPlayback {
+  kind: "new" | "update";
+  source: "custom" | "default" | "muted" | "blocked";
+  url: string | null;
+  /** Volume it played at (0..1). */
+  volume?: number;
+  /** Why the default chime played although a custom sound was set. */
+  fallback?: "unavailable" | "blocked";
+  at: number;
+}
+let last: AlertPlayback | null = null;
+export const lastPlayback = () => last;
+function record(p: Omit<AlertPlayback, "at">) {
+  last = { ...p, at: Date.now() };
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent<AlertPlayback>("em-alert-sound", { detail: last }));
+  notify();
+}
+
 /** Plays any MP3 URL (e.g. a file chosen for preview) at the employee's volume. */
 export async function previewUrl(url: string) {
   await unlockAudio();
-  return playUrl(url, getPrefs().volume);
-}
-async function playUrl(url: string, volume: number) {
-  current?.pause();
-  const a = new Audio(url);
-  a.volume = volume;
-  current = a;
-  await a.play();
+  const buffer = await loadSound(url);
+  if (!playBuffer(buffer, getPrefs().volume)) throw new Error("Audio is blocked");
   return true;
 }
 
@@ -149,21 +225,40 @@ async function playUrl(url: string, volume: number) {
  */
 export async function playAlert(kind: "new" | "update", customUrl: string | null, opts: { force?: boolean } = {}) {
   const { volume, muted } = getPrefs();
-  if (muted && !opts.force) return true;
-  if (kind === "update") return updateTone(volume);
+  if (muted && !opts.force) {
+    record({ kind, source: "muted", url: null });
+    return true;
+  }
+  const c = audioCtx();
+  // iOS suspends audio while the screen is off; try to resume (works once unlocked).
+  if (c && c.state !== "running" && unlocked) await c.resume().catch(() => {});
+  if (kind === "update") {
+    const ok = updateTone(volume);
+    record({ kind, source: ok ? "default" : "blocked", url: null });
+    return ok;
+  }
+  let fallback: AlertPlayback["fallback"];
   if (customUrl) {
     try {
-      return await playUrl(customUrl, volume);
+      const buffer = await loadSound(customUrl);
+      if (playBuffer(buffer, volume)) {
+        record({ kind, source: "custom", url: customUrl, volume });
+        return true;
+      }
+      fallback = "blocked";
     } catch {
-      // custom file missing or blocked: fall back to the default chime
+      fallback = "unavailable"; // missing, deleted or not decodable: the default chime instead
     }
   }
-  return chime(volume);
+  const ok = chime(volume);
+  record({ kind, source: ok ? "default" : "blocked", url: null, volume, fallback });
+  return ok;
 }
 
 /** Device sound state for the UI. */
 export function useSoundState() {
   const prefs = useSyncExternalStore(subscribe, getPrefs, () => DEFAULT_PREFS);
   const ready = useSyncExternalStore(subscribe, isUnlocked, () => false);
-  return { ...prefs, unlocked: ready };
+  const lastAlert = useSyncExternalStore(subscribe, lastPlayback, () => null);
+  return { ...prefs, unlocked: ready, lastAlert };
 }

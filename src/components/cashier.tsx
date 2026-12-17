@@ -6,7 +6,7 @@ import { formatCents } from "@/lib/config";
 import { counterTotals } from "@/lib/pricing";
 import { api, clock, elapsed, useLive, useNow } from "@/lib/client/hooks";
 import { useStaffLang } from "@/lib/client/use-lang";
-import { Modal, StatusPill } from "./ui";
+import { Modal, OrderTypeBadge, StatusPill } from "./ui";
 import { localized } from "@/lib/localized";
 
 type Pending = Order & { items: OrderItem[] };
@@ -205,6 +205,7 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
       <div className="grid grid-cols-1 gap-5 p-5 pb-0 sm:p-6 sm:pb-0">
         <div className="flex flex-wrap items-center gap-2 text-sm text-ink-3">
           <span className="font-semibold text-ink">{o.table_name.replace(/^Table/, s.common.table)}</span>
+          <OrderTypeBadge type={o.order_type} />
           {o.payment_method_selected && (
             <>
               ·<span>{s.pay.customerChose}</span>

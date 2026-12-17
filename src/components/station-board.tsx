@@ -8,7 +8,7 @@ import { AlertToasts, SoundControl, useOrderAlerts } from "@/components/order-al
 import { ClockControl } from "@/components/clock-control";
 import { StaffMenu } from "@/components/staff-menu";
 import { MySoundPanel } from "@/components/my-sound";
-import { STATUS_BORDER, StatusPill, Wordmark } from "@/components/ui";
+import { OrderTypeBadge, STATUS_BORDER, StatusPill, Wordmark } from "@/components/ui";
 import { useStaffLang } from "@/lib/client/use-lang";
 import { LangSwitch } from "@/app/menu/customer-menu";
 import type { StaffDict } from "@/lib/i18n-staff";
@@ -424,6 +424,11 @@ function TicketCard({
         <div>
           <p className="font-display text-4xl leading-none font-medium tabular-nums">#{t.order_number}</p>
           <p className="mt-1.5 text-lg font-semibold">{t.table_name.replace(/^Table/, L.common.table)}</p>
+          {t.order_type && (
+            <p className="mt-1">
+              <OrderTypeBadge type={t.order_type} big />
+            </p>
+          )}
           {t.customer_name && <p className="text-sm text-ink-3">{B.forName(t.customer_name)}</p>}
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             <PayBadge status={t.payment_status} method={t.paid_method} />

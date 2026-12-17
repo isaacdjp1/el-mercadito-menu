@@ -7,10 +7,12 @@ import { api, useNow } from "@/lib/client/hooks";
 import { etaOf, minutesLeft, readyClock } from "@/lib/eta";
 import { browserFacts, notifSupport } from "@/lib/notif-support";
 import type { Dict, Lang } from "@/lib/i18n";
-import { StatusPill, Wordmark } from "@/components/ui";
+import { OrderTypeBadge, StatusPill, Wordmark } from "@/components/ui";
 import { LangSwitch } from "@/app/menu/customer-menu";
 import { forgetOrder, rememberOrder } from "@/lib/client/active-orders";
 import { MyOrdersButton } from "@/components/my-orders";
+import { useScreenWakeLock } from "@/lib/client/wake-lock";
+import type { OrderType } from "@/lib/order-type";
 import { useLang } from "@/lib/client/use-lang";
 
 interface CustomerOrder {
@@ -18,6 +20,7 @@ interface CustomerOrder {
     id: string;
     order_number: number;
     table_name: string;
+    order_type: OrderType | null;
     status: Status;
     created_at: string;
     subtotal_cents: number;
@@ -104,6 +107,10 @@ export function OrderStatusView({ id, token, tableCode }: { id: string; token: s
 
   const status = data?.order.status ?? "NEW";
   const stepIdx = STEPS.indexOf(status);
+  // Keep the screen on while the order is still being prepared (released at Ready / Completed / Cancelled).
+  const waiting = !!data && (status === "NEW" || status === "ACCEPTED" || status === "PREPARING");
+  const wake = useScreenWakeLock(waiting);
+  const [hideWakeNote, setHideWakeNote] = useState(false);
   const name = (x: { name_en: string; name_es: string }) => (lang === "es" ? x.name_es : x.name_en);
 
   return (
@@ -123,12 +130,27 @@ export function OrderStatusView({ id, token, tableCode }: { id: string; token: s
               <span className="sr-only">{t.orderNumber} </span>#{data.order.order_number}
             </p>
             <p className="mt-2 text-sm font-bold tracking-[0.2em] text-ink-3 uppercase">{data.order.table_name.replace(/^Table/, t.table)}</p>
+            {data.order.order_type && (
+              <p className="mt-2">
+                <OrderTypeBadge type={data.order.order_type} lang={lang} big />
+              </p>
+            )}
             <p className="mt-4 text-lg font-semibold">{t.received}</p>
             <h1 className={`mt-4 font-display text-3xl font-medium ${status === "READY" ? "text-leaf" : ""}`}>{t.statusTitle[status]}</h1>
             <p className="mx-auto mt-2 max-w-sm text-ink-3">{t.statusHelp[status]}</p>
           </section>
 
           <Estimate o={data.order} status={status} now={now} lang={lang} t={t} />
+
+          <span hidden data-testid="wake-lock" data-state={wake} data-waiting={waiting ? "1" : "0"} />
+          {waiting && (wake === "unsupported" || wake === "denied") && !hideWakeNote && (
+            <p className="mx-auto mt-4 flex max-w-sm items-start gap-2 rounded-xl bg-paper px-3.5 py-2.5 text-xs text-ink-3" data-testid="wake-note">
+              <span className="min-w-0 flex-1">{t.screenMayTurnOff}</span>
+              <button type="button" onClick={() => setHideWakeNote(true)} className="-m-1 shrink-0 p-1 text-ink-4" aria-label={t.close}>
+                ✕
+              </button>
+            </p>
+          )}
 
           {status !== "CANCELLED" && (
             <ol className="mt-8 flex items-center gap-1.5" aria-label="Progress">

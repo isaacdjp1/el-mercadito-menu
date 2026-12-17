@@ -3,6 +3,7 @@ import { getMenu, getTableByCode } from "@/lib/server/menu";
 import { realtimeConfig } from "@/lib/server/env";
 import { CustomerMenu } from "./customer-menu";
 import { TableProblem } from "./table-problem";
+import { isBarTable } from "@/lib/order-type";
 
 export const metadata: Metadata = { title: "Menu" };
 
@@ -18,6 +19,7 @@ export default async function MenuPage({ searchParams }: PageProps<"/menu">) {
       tableCode={code}
       tableName={table.name}
       tableNumber={table.number}
+      bar={isBarTable(table.name)}
       menu={menu}
       realtime={realtimeConfig()}
     />

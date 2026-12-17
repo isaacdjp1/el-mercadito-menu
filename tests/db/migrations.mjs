@@ -3,7 +3,7 @@
 // Run:       npm run test:db
 import { PGlite } from "@electric-sql/pglite";
 import fs from "node:fs";
-const [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily, cashTax] = process.argv.slice(2).map((f) => fs.readFileSync(f, "utf8"));
+const [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily, cashTax, barType] = process.argv.slice(2).map((f) => fs.readFileSync(f, "utf8"));
 let pass = 0, fail = 0;
 const ok = (c, m, x) => { if (c) { pass++; console.log("  ✓", m); } else { fail++; console.log("  ✗", m, x === undefined ? "" : JSON.stringify(x)); } };
 const throws = async (fn) => { try { await fn(); return false; } catch { return true; } };
@@ -525,19 +525,41 @@ ok(await throws(() => v2(ct, "CASH", 0, 0, 500, false, "nothing")), "an order wi
 ok(!(await db.query(`select has_function_privilege('anon','confirm_payment_v2(uuid,text,int,int,int,uuid,text,boolean,text)','EXECUTE') v`)).rows[0].v && !(await db.query(`select has_function_privilege('authenticated','confirm_payment_v2(uuid,text,int,int,int,uuid,text,boolean,text)','EXECUTE') v`)).rows[0].v, "browsers can't call confirm_payment_v2");
 ok(await priv(db, "service_role", "payments", "SELECT") && (await db.query(`select has_function_privilege('service_role','confirm_payment_v2(uuid,text,int,int,int,uuid,text,boolean,text)','EXECUTE') v`)).rows[0].v, "the server can call it");
 
-section("Fresh database: all 12 before the menu is seeded");
+section("13/13 Order type for the BAR QR code");
+const ord13 = (await db.query(`select id, order_number, table_name, status, subtotal_cents, tax_cents, total_cents, payment_status from orders order by id`)).rows;
+const tk13 = (await db.query(`select count(*)::int c from station_tickets`)).rows[0].c;
+await db.exec(barType);
+await db.exec(barType); // re-runnable
+ok(JSON.stringify((await db.query(`select id, order_number, table_name, status, subtotal_cents, tax_cents, total_cents, payment_status from orders order by id`)).rows) === JSON.stringify(ord13), `existing orders unchanged (${ord13.length} rows)`);
+ok((await db.query(`select count(*)::int c from orders where order_type is not null`)).rows[0].c === 0, "historical orders keep order_type = null");
+const barTable = (await db.query(`insert into dining_tables(number,name,code) values (90,'BAR','barqr1') returning id`)).rows[0].id;
+const barPayload = (n, type) => { const p = JSON.parse(payload(n)); p.order.table_id = barTable; p.order.table_name = "BAR"; if (type !== undefined) p.order.order_type = type; return JSON.stringify(p); };
+const placed13 = async (pl) => (await db.query(`select place_order($1::jsonb) r`, [pl])).rows[0].r.order;
+const take = await placed13(barPayload(1301, "TAKEAWAY"));
+const here = await placed13(barPayload(1302, "DINE_IN"));
+ok(take.order_type === "TAKEAWAY" && here.order_type === "DINE_IN", "place_order stores TAKEAWAY and DINE_IN", [take.order_type, here.order_type]);
+ok(take.id !== here.id && take.order_number !== here.order_number && take.table_name === "BAR", "two BAR customers → two independent orders, both on BAR (no merge)");
+ok((await db.query(`select count(*)::int c from station_tickets where order_id in ($1,$2)`, [take.id, here.id])).rows[0].c === 4, "each BAR order gets its own station tickets");
+const reg = await placed13(payload(1303));
+ok(reg.order_type === null && reg.table_name === "Table 1", "regular table order → order_type null");
+ok(await throws(() => placed13(barPayload(1304, "DELIVERY"))), "anything but DINE_IN / TAKEAWAY is rejected by the database");
+ok((await placed13(barPayload(1305, ""))).order_type === null, "empty value stored as null");
+ok((await db.query(`select count(*)::int c from station_tickets`)).rows[0].c === tk13 + 8, "only the 4 new orders added tickets (2 stations each); nothing else touched");
+ok(!(await db.query(`select has_function_privilege('anon','place_order(jsonb)','EXECUTE') v`)).rows[0].v && (await db.query(`select has_function_privilege('service_role','place_order(jsonb)','EXECUTE') v`)).rows[0].v, "place_order stays server-only");
+
+section("Fresh database: all 13 before the menu is seeded");
 const fresh = new PGlite();
 await fresh.exec(`create role anon; create role authenticated; create role service_role;
   create schema auth; create table auth.users (id uuid primary key);
   create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.uid', true),'')::uuid $$;
   create schema storage; create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
   create publication supabase_realtime;`);
-for (const m of [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily, cashTax]) await fresh.exec(m);
+for (const m of [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily, cashTax, barType]) await fresh.exec(m);
 // Like a Supabase project created with "Grant API access to new tables automatically" OFF: no grants but ours.
 ok(await priv(fresh, "anon", "products", "SELECT") && await priv(fresh, "authenticated", "station_tickets", "SELECT") && !(await priv(fresh, "anon", "products", "INSERT")), "fresh project: browsers can read (RLS applies) but not write");
 ok(await priv(fresh, "service_role", "products", "INSERT") && (await fresh.query(`select has_sequence_privilege('service_role','public.order_number_seq','USAGE') v`)).rows[0].v, "fresh project: the server can write and number orders");
 ok(!(await fresh.query(`select has_function_privilege('anon','place_order(jsonb)','EXECUTE') v`)).rows[0].v && (await fresh.query(`select has_function_privilege('anon','current_staff_role()','EXECUTE') v`)).rows[0].v, "fresh project: anon can't call place_order but can evaluate RLS");
-ok((await fresh.query(`select count(*)::int c from modifier_groups`)).rows[0].c === 0, "all 12 apply on an empty database; modifiers come from the seed script, not the migration");
+ok((await fresh.query(`select count(*)::int c from modifier_groups`)).rows[0].c === 0, "all 13 apply on an empty database; modifiers come from the seed script, not the migration");
 ok((await fresh.query(`select count(*)::int c from roles`)).rows[0].c === 3, "roles: ADMIN, KITCHEN, BARISTA");
 const fst = (await fresh.query(`select completed_at, claimed_at, failed_attempts from initial_setup`)).rows;
 ok(fst.length === 1 && fst[0].completed_at === null && fst[0].claimed_at === null && fst[0].failed_attempts === 0, "empty database: initial setup is open (no Boss yet)", fst);

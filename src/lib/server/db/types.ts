@@ -49,6 +49,7 @@ export interface PlaceOrderInput {
     | "payment_method_selected"
     | "public_token"
     | "client_request_id"
+    | "order_type"
   >;
   items: (Pick<
     OrderItem,
