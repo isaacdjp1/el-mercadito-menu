@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { Order, OrderItem, PayMethod, StaffSession } from "@/lib/types";
 import type { RealtimeConfig } from "@/lib/server/env";
 import { formatCents } from "@/lib/config";
-import { computeTotals, type TipChoice } from "@/lib/pricing";
+import { counterTotals } from "@/lib/pricing";
 import { api, clock, elapsed, useLive, useNow } from "@/lib/client/hooks";
 import { useStaffLang } from "@/lib/client/use-lang";
 import { Modal, StatusPill } from "./ui";
@@ -158,15 +158,20 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
   const [custom, setCustom] = useState("");
   const [received, setReceived] = useState("");
   const [note, setNote] = useState("");
+  // Cash only: HST is charged unless the cashier deliberately picks "No tax" (with a reason).
+  const [applyTax, setApplyTax] = useState(true);
+  const [taxReason, setTaxReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Same math as the server; the server recomputes from the order snapshot.
   // Tip: optional, private, card only — what the customer added on the terminal.
   const tipCents = method === "CARD" ? Math.round((Number(custom.replace(",", ".")) || 0) * 100) : 0;
-  const tip: TipChoice = tipCents > 0 ? { customCents: tipCents } : null;
-  const totals = computeTotals(o.subtotal_cents, o.tax_rate_bps, method, tip);
-  const due = o.subtotal_cents + o.tax_cents + totals.tipCents + (method === "CASH" ? totals.roundingCents : 0);
+  const canRemoveTax = o.tax_cents > 0;
+  const noTax = method === "CASH" && canRemoveTax && !applyTax;
+  const totals = counterTotals(o.subtotal_cents, o.tax_cents, method, { applyTax: !noTax, tipCents });
+  const due = totals.totalCents;
+  const reasonMissing = noTax && taxReason.trim().length < 2;
   // Cash: what the customer handed over (blank = exact amount). Card: always exact cents.
   const receivedCents = received.trim() ? Math.round((Number(received.replace(",", ".")) || 0) * 100) : due;
   const tooLow = method === "CASH" && receivedCents < due;
@@ -178,7 +183,14 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
     try {
       await api(`/api/payments/${o.id}`, {
         method: "POST",
-        json: { action: "confirm", method, tipCents: method === "CARD" ? tipCents : 0, note: note.trim() || null, ...(method === "CASH" ? { receivedCents } : {}) },
+        json: {
+          action: "confirm",
+          method,
+          tipCents: method === "CARD" ? tipCents : 0,
+          note: note.trim() || null,
+          ...(method === "CASH" ? { receivedCents } : {}),
+          ...(noTax ? { applyTax: false, taxReason: taxReason.trim() } : {}),
+        },
       });
       onDone();
     } catch (e) {
@@ -222,7 +234,11 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
                 key={m}
                 role="radio"
                 aria-checked={method === m}
-                onClick={() => setMethod(m)}
+                onClick={() => {
+                  setMethod(m);
+                  // Changing the method always returns to the default: tax charged.
+                  setApplyTax(true);
+                }}
                 className={`rounded-xl border-2 px-3 py-3 text-base font-bold transition ${method === m ? "border-ink bg-ink text-snow" : "border-line bg-white"}`}
               >
                 {m === "CASH" ? "💵" : "💳"} {s.pay.method[m]}
@@ -236,6 +252,43 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
           )}
         </div>
 
+        {method === "CASH" && canRemoveTax && (
+          <div>
+            <p className="label">{s.cashier.taxChoice}</p>
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label={s.cashier.taxChoice} data-testid="tax-choice">
+              {[true, false].map((on) => (
+                <button
+                  key={String(on)}
+                  type="button"
+                  role="radio"
+                  aria-checked={applyTax === on}
+                  data-testid={on ? "tax-charge" : "tax-none"}
+                  onClick={() => setApplyTax(on)}
+                  className={`rounded-xl border-2 px-3 py-2.5 text-sm font-semibold transition ${
+                    applyTax === on ? (on ? "border-leaf bg-leaf-l text-leaf-dp" : "border-st-new bg-st-new-bg text-st-new") : "border-line bg-white"
+                  }`}
+                >
+                  {on ? s.cashier.chargeTax(String(o.tax_rate_bps / 100)) : s.cashier.noTax}
+                </button>
+              ))}
+            </div>
+            {noTax && (
+              <label className="mt-3 block">
+                <span className="label">{s.cashier.taxReason}</span>
+                <input
+                  className="input"
+                  value={taxReason}
+                  maxLength={200}
+                  onChange={(e) => setTaxReason(e.target.value)}
+                  data-testid="tax-reason"
+                  autoFocus
+                />
+                <span className="mt-1 block text-xs text-ink-3">{s.cashier.taxReasonHint}</span>
+              </label>
+            )}
+          </div>
+        )}
+
         {method === "CARD" && (
           <div>
             <p className="label">{s.cashier.tipOnTerminal}</p>
@@ -245,7 +298,7 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
 
         <dl className="space-y-1 rounded-xl border border-line p-4 text-sm">
           <Row k={s.common.subtotal} v={formatCents(o.subtotal_cents, lang)} />
-          <Row k={`${s.common.tax} (${o.tax_rate_bps / 100}%)`} v={formatCents(o.tax_cents, lang)} />
+          <Row k={noTax ? `${s.common.tax} (0%)` : `${s.common.tax} (${o.tax_rate_bps / 100}%)`} v={formatCents(totals.taxCents, lang)} />
           {method === "CARD" && totals.tipCents > 0 && <Row k={s.common.tip} v={formatCents(totals.tipCents, lang)} />}
           {method === "CASH" && totals.roundingCents !== 0 && (
             <Row k={s.common.rounding} v={`${totals.roundingCents > 0 ? "+" : "−"}${formatCents(Math.abs(totals.roundingCents), lang)}`} />
@@ -284,7 +337,7 @@ export function ConfirmPayment({ order: o, onClose, onDone }: { order: Order & {
 
         <input className="input" placeholder={s.cashier.note} value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
         {error && <p className="rounded-xl bg-st-cancel-bg p-3 text-sm text-st-cancel">{error}</p>}
-        <button className="btn-leaf btn-xl w-full" disabled={busy || tooLow} onClick={confirm}>
+        <button className="btn-leaf btn-xl w-full" disabled={busy || tooLow || reasonMissing} onClick={confirm} data-testid="confirm-payment">
           ✓ {method === "CASH" ? s.cashier.confirmCash(formatCents(due, lang)) : s.cashier.confirmCard(formatCents(due, lang))}
         </button>
       </div>

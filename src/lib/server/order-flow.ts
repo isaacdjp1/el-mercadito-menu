@@ -309,6 +309,7 @@ export async function recentBoard(opts: { date?: string } = {}) {
         tax_cents: o.tax_cents,
         total_cents: o.total_cents,
         tax_rate_bps: o.tax_rate_bps,
+        tax_waived_cents: o.tax_waived_cents ?? 0,
         paid_amount_cents: o.paid_amount_cents,
         paid_method: o.paid_method,
         paid_at: o.paid_at,
@@ -318,7 +319,7 @@ export async function recentBoard(opts: { date?: string } = {}) {
           .map((i) => ({ id: i.id, product_id: i.product_id, extra_id: i.extra_id ?? null, name_en: i.name_en, name_es: i.name_es, quantity: i.quantity, status: i.status, station: i.station, modifiers: i.modifiers, extras: i.extras ?? [], line_total_cents: i.line_total_cents })),
         payments: payments
           .filter((p) => p.order_id === o.id)
-          .map((p) => ({ id: p.id, kind: p.kind, method: p.method, amount_cents: p.amount_cents, rounding_cents: p.rounding_cents, tip_cents: p.tip_cents, received_cents: p.received_cents ?? null, settlement_id: p.settlement_id ?? null, recorded_by: who(p.recorded_by), created_at: p.created_at })),
+          .map((p) => ({ id: p.id, kind: p.kind, method: p.method, amount_cents: p.amount_cents, rounding_cents: p.rounding_cents, tip_cents: p.tip_cents, received_cents: p.received_cents ?? null, settlement_id: p.settlement_id ?? null, tax_applied: p.tax_applied !== false, tax_waived_cents: p.tax_waived_cents ?? 0, recorded_by: who(p.recorded_by), created_at: p.created_at })),
       })),
   };
 }

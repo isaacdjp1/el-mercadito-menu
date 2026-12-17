@@ -1,6 +1,6 @@
 import "server-only";
 import { z } from "zod";
-import { computeTotals, MAX_TIP_CENTS } from "@/lib/pricing";
+import { counterTotals, MAX_TIP_CENTS } from "@/lib/pricing";
 import { previewSettlement } from "@/lib/settlement";
 import type { StaffSession } from "@/lib/types";
 import { db } from "./db";
@@ -17,13 +17,20 @@ export const confirmPaymentSchema = z.object({
   note: z.string().trim().max(200).optional().nullable(),
   /** Cash handed over by the customer (to record change). Card: ignored, the exact amount is charged. */
   receivedCents: z.number().int().min(0).max(10_000_00).optional().nullable(),
+  /**
+   * Cash only: false = "No tax (0%)" for this transaction (needs taxReason).
+   * Omitted / true = the configured HST (the default). Card must not send false.
+   */
+  applyTax: z.boolean().optional(),
+  taxReason: z.string().trim().max(200).optional().nullable(),
 });
 
 /**
  * Records that money was actually received at the counter. Totals are
  * recomputed from the immutable subtotal/tax snapshot: CASH → nearest-5¢
- * rounding on the final amount, no tip; CARD → exact cents, plus a terminal
- * tip only if the cashier enters one. One payment per order, enforced
+ * rounding on the final amount, no tip, HST unless the cashier chose
+ * "No tax (0%)" with a reason (audited); CARD → always HST, exact cents, plus a
+ * terminal tip only if the cashier enters one. One payment per order, enforced
  * atomically by the database.
  */
 export async function confirmPayment(staff: StaffSession, orderId: string, body: z.infer<typeof confirmPaymentSchema>) {
@@ -36,14 +43,19 @@ export async function confirmPayment(staff: StaffSession, orderId: string, body:
   if (body.method === "CASH" && (body.tipCents ?? 0) > 0)
     throw new HttpError(400, "Tips are only recorded on card payments", "CASH_TIP");
 
-  const tip = body.method === "CARD" && body.tipCents ? { customCents: body.tipCents } : null;
-  const totals = computeTotals(order.subtotal_cents, order.tax_rate_bps, body.method, tip);
-  // Tax must not change at the counter: recompute from the frozen snapshot only.
-  if (totals.taxCents !== order.tax_cents) totals.taxCents = order.tax_cents;
-  const exact = order.subtotal_cents + order.tax_cents;
-  const roundingCents = body.method === "CASH" ? totals.totalCents - exact : 0;
-  const tipCents = body.method === "CARD" ? totals.tipCents : 0;
-  const totalCents = exact + tipCents + roundingCents;
+  const applyTax = body.applyTax !== false;
+  const taxReason = body.taxReason?.trim() || null;
+  if (!applyTax) {
+    if (body.method !== "CASH") throw new HttpError(400, "Card payments always include tax", "TAX_REQUIRED_CARD");
+    if (!taxReason || taxReason.length < 2) throw new HttpError(400, "Give a reason for removing the tax", "TAX_REASON_REQUIRED");
+    if (order.tax_cents <= 0) throw new HttpError(400, "This order has no tax to remove", "NO_TAX_TO_REMOVE");
+  }
+  // Authoritative amounts from the frozen order snapshot; the client's numbers are never used.
+  const c = counterTotals(order.subtotal_cents, order.tax_cents, body.method, {
+    applyTax,
+    tipCents: body.method === "CARD" ? (body.tipCents ?? 0) : 0,
+  });
+  const { tipCents, roundingCents, totalCents } = c;
   // Cash: what was handed over (must cover the rounded total). Card: exact cents.
   const received = body.method === "CASH" ? (body.receivedCents ?? totalCents) : totalCents;
   if (received < totalCents) throw new HttpError(400, "The cash received is less than the amount due", "RECEIVED_TOO_LOW");
@@ -56,6 +68,8 @@ export async function confirmPayment(staff: StaffSession, orderId: string, body:
       totalCents,
       employeeId: staff.id,
       note: body.note || null,
+      applyTax,
+      taxReason: applyTax ? null : taxReason,
     });
     await d.update("payments", { order_id: orderId, kind: "PAYMENT" }, { received_cents: received });
     if (body.method === "CASH")
@@ -71,8 +85,12 @@ export async function confirmPayment(staff: StaffSession, orderId: string, body:
       });
     return paid;
   } catch (e) {
-    if (e instanceof Error && /NOT_PENDING/.test(e.message))
-      throw new HttpError(409, "Payment was already recorded for this order", "NOT_PENDING");
+    const m = e instanceof Error ? e.message : "";
+    if (/NOT_PENDING/.test(m)) throw new HttpError(409, "Payment was already recorded for this order", "NOT_PENDING");
+    if (/TAX_REQUIRED_CARD/.test(m)) throw new HttpError(400, "Card payments always include tax", "TAX_REQUIRED_CARD");
+    if (/TAX_REASON_REQUIRED/.test(m)) throw new HttpError(400, "Give a reason for removing the tax", "TAX_REASON_REQUIRED");
+    if (/NO_TAX_TO_REMOVE/.test(m)) throw new HttpError(400, "This order has no tax to remove", "NO_TAX_TO_REMOVE");
+    if (/BREAKDOWN_MISMATCH/.test(m)) throw new HttpError(409, "The order changed. Refresh and try again.", "BREAKDOWN_MISMATCH");
     throw e;
   }
 }

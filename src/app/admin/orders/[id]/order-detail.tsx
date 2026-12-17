@@ -175,9 +175,15 @@ export function OrderDetail({ id, realtime, staff }: { id: string; realtime: Rea
                 <dd className="tabular-nums">{formatCents(o.subtotal_cents, lang)}</dd>
               </div>
               <div className="flex justify-between text-ink-3">
-                <dt>{O.hst(o.tax_rate_bps / 100)}</dt>
+                <dt>{(o.tax_waived_cents ?? 0) > 0 ? L.cashier.noTax : O.hst(o.tax_rate_bps / 100)}</dt>
                 <dd className="tabular-nums">{formatCents(o.tax_cents, lang)}</dd>
               </div>
+              {(o.tax_waived_cents ?? 0) > 0 && (
+                <div className="rounded-lg bg-st-new-bg px-2 py-1 text-xs text-st-new" data-testid="tax-waived-note">
+                  {L.cashier.taxRemoved(formatCents(o.tax_waived_cents ?? 0, lang), who(o.tax_waived_by ?? null) ?? "—")}
+                  {o.tax_waived_reason && <span className="block">“{o.tax_waived_reason}”</span>}
+                </div>
+              )}
               {o.tip_cents > 0 && (
                 <div className="flex justify-between text-ink-3">
                   <dt>
@@ -314,6 +320,11 @@ export function OrderDetail({ id, realtime, staff }: { id: string; realtime: Rea
                 <li key={p.id} className="flex justify-between gap-2 tabular-nums">
                   <span>
                     {p.kind} · {L.pay.method[p.method]} · {clock(p.created_at)} · {who(p.recorded_by)}
+                    {p.tax_applied === false && (
+                      <span className="ml-1 rounded bg-st-new-bg px-1 text-st-new">
+                        {L.cashier.noTaxBadge} · −{formatCents(p.tax_waived_cents ?? 0, lang)}
+                      </span>
+                    )}
                   </span>
                   <span className={p.kind === "REFUND" ? "text-st-cancel" : ""}>
                     {p.kind === "REFUND" ? "−" : ""}

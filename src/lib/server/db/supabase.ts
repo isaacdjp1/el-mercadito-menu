@@ -65,7 +65,7 @@ export const supabaseDb: Db = {
     return data;
   },
   async confirmPayment(i) {
-    const res = await supabaseAdmin().rpc("confirm_payment", {
+    const res = await supabaseAdmin().rpc("confirm_payment_v2", {
       p_order: i.orderId,
       p_method: i.method,
       p_tip: i.tipCents,
@@ -73,6 +73,8 @@ export const supabaseDb: Db = {
       p_total: i.totalCents,
       p_employee: i.employeeId,
       p_note: i.note,
+      p_apply_tax: i.applyTax !== false,
+      p_reason: i.taxReason ?? null,
     });
     return check(res) as Order;
   },

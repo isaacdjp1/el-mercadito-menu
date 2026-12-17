@@ -205,6 +205,11 @@ export function RecentOrders({ staff, realtime, date, toast }: { staff: StaffSes
                           {p.method === "CASH" && p.received_cents != null && p.received_cents !== p.amount_cents && ` · ${R.received} ${money(p.received_cents)}`}
                           {p.rounding_cents !== 0 && ` · ${p.rounding_cents > 0 ? "+" : "−"}${money(Math.abs(p.rounding_cents))}`}
                           {p.settlement_id && <span className="ml-1 rounded bg-leaf-l px-1 text-leaf-dp">{R.settlementTag}</span>}
+                          {p.tax_applied === false && (
+                            <span className="ml-1 rounded bg-st-new-bg px-1 text-st-new" data-testid="no-tax-badge">
+                              {L.cashier.noTaxBadge} · −{money(p.tax_waived_cents)}
+                            </span>
+                          )}
                           {p.recorded_by && ` · ${R.by} ${p.recorded_by}`} · {clock(p.created_at)}
                         </p>
                       ))}

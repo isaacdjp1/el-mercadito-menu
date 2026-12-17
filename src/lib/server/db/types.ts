@@ -8,6 +8,9 @@ export interface ConfirmPaymentInput {
   totalCents: number;
   employeeId: string;
   note: string | null;
+  /** Cash only: false records the payment with "No tax (0%)" (needs taxReason). Default true. */
+  applyTax?: boolean;
+  taxReason?: string | null;
 }
 
 export type Cond =

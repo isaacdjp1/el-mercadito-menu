@@ -342,6 +342,8 @@ export async function getCustomerOrder(id: string, token: string) {
       subtotal_cents: order.subtotal_cents,
       tax_cents: order.tax_cents,
       tax_rate_bps: order.tax_rate_bps,
+      /** Paid in cash with "No tax (0%)" (amount and reason stay staff-only). */
+      tax_waived: (order.tax_waived_cents ?? 0) > 0,
       tip_cents: order.tip_cents,
       rounding_cents: order.rounding_cents,
       total_cents: order.total_cents,

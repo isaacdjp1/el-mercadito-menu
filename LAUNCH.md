@@ -49,6 +49,12 @@ Demo data is reset to a clean state (6 accounts, 6 tables, menu, no orders, paym
   Cortado; Latte order Temperature > Flavour > Milk > Coffee; Spanish name/description fixes; nobody can
   change prices until the Boss allows it. The backup schema can be dropped after the restaurant review:
   `drop schema backup_20261224 cascade;`
+- [x] Migration 12 `supabase/migrations/20261225000000_cash_tax_option.sql` (optional HST on cash) applied
+  2026-12-16 before the code was deployed, after a backup of orders, payments and order_activity in the
+  private schema `backup_20261225` (RLS on). Verified byte-for-byte (SHA-256 9767f1b8…); 6 orders and 3
+  payments unchanged, all 3 payments marked tax applied, no order with tax removed; new columns and both
+  checks present; `confirm_payment_v2` server only (security definer, not callable by browsers); old
+  `confirm_payment` kept. Backup can be dropped after review: `drop schema backup_20261225 cascade;`
 - [ ] Staff devices: each Barista / Kitchen phone → ☰ → sound → "Notifications on this device" (iPhone: from
   the Home Screen app). Delivery to a real phone must be checked on the device itself.
 - [ ] Boss: price modifiers/flavours as wanted in Admin → Menu; grant "Can change prices" only to whom it

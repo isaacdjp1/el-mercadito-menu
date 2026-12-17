@@ -297,6 +297,13 @@ export interface Order {
   prep_started_at?: string | null;
   prep_updated_at?: string | null;
   prep_updated_by?: string | null;
+  /**
+   * Cash payment recorded with "No tax (0%)": the HST removed (tax_cents then
+   * holds the tax actually charged, 0). subtotal and items never change.
+   */
+  tax_waived_cents?: number;
+  tax_waived_by?: string | null;
+  tax_waived_reason?: string | null;
 }
 
 /** A browser push endpoint for one order (server only). */
@@ -450,6 +457,12 @@ export interface Payment {
   received_cents?: number | null;
   /** Set when the order was paid together with others in one table settlement. */
   settlement_id?: string | null;
+  /** False when the cashier recorded this cash payment with "No tax (0%)". Older rows: true. */
+  tax_applied?: boolean;
+  /** HST removed by that choice (the tax that would have been charged). */
+  tax_waived_cents?: number;
+  tax_waived_by?: string | null;
+  tax_waived_reason?: string | null;
 }
 
 /** Several orders of a table paid together at the counter (each keeps its own payment row). */

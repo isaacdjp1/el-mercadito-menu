@@ -5,7 +5,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import type { Order, OrderItem, PaymentSettlement, StationTicket, TableName, TableRow } from "@/lib/types";
 import { businessDate, FIRST_DAILY_NUMBER } from "@/lib/business-date";
-import { cashRound } from "@/lib/pricing";
+import { cashRound, counterTotals } from "@/lib/pricing";
 import type { Cond, Db, PlaceOrderInput, SelectOpts } from "./types";
 import { buildSeedExtras, buildSeedRows, DEFAULT_SETTINGS, DEMO_STAFF } from "./seed-rows";
 import { seedGroups } from "@/lib/seed/menu";
@@ -17,7 +17,7 @@ import { takesPayments } from "@/lib/types";
  * Use Supabase (see README) for anything real or multi-instance.
  */
 
-const CURRENT_VERSION = 9;
+const CURRENT_VERSION = 10;
 
 interface DemoState {
   version: number;
@@ -329,6 +329,20 @@ function upgrade(state: DemoState): boolean {
     for (const o of state.tables.modifier_options) o.archived_at ??= null;
     for (const e of state.tables.employees) e.can_edit_prices ??= false;
     upgradeModifiersV9(state);
+  }
+  if (state.version < 10) {
+    // Twin of 20261225000000_cash_tax_option.sql: existing payments were taxed.
+    for (const o of state.tables.orders) {
+      o.tax_waived_cents ??= 0;
+      o.tax_waived_by ??= null;
+      o.tax_waived_reason ??= null;
+    }
+    for (const p of state.tables.payments) {
+      p.tax_applied ??= true;
+      p.tax_waived_cents ??= 0;
+      p.tax_waived_by ??= null;
+      p.tax_waived_reason ??= null;
+    }
   }
   state.version = CURRENT_VERSION;
   return true;
@@ -673,20 +687,34 @@ export const demoDb: Db = {
   },
 
   async confirmPayment(input) {
+    // Twin of confirm_payment_v2 (migration 12): recompute and check, then record.
     const state = demoState();
     const o = state.tables.orders.find((x) => x.id === input.orderId);
     if (!o || o.payment_status !== "PENDING" || o.status === "CANCELLED") throw new Error("NOT_PENDING");
-    if (o.subtotal_cents + o.tax_cents + input.tipCents + input.roundingCents !== input.totalCents)
+    const applyTax = input.applyTax !== false;
+    const reason = (input.taxReason ?? "").trim() || null;
+    if (!applyTax) {
+      if (input.method !== "CASH") throw new Error("TAX_REQUIRED_CARD");
+      if (!reason || reason.length < 2 || reason.length > 200) throw new Error("TAX_REASON_REQUIRED");
+      if (o.tax_cents <= 0) throw new Error("NO_TAX_TO_REMOVE");
+    }
+    const c = counterTotals(o.subtotal_cents, o.tax_cents, input.method, { applyTax, tipCents: input.tipCents });
+    if (c.tipCents !== input.tipCents || c.roundingCents !== input.roundingCents || c.totalCents !== input.totalCents)
       throw new Error("BREAKDOWN_MISMATCH");
+    const waived = c.waivedCents;
     const now = new Date().toISOString();
     Object.assign(o, {
       payment_status: "PAID",
       paid_method: input.method,
-      tip_cents: input.tipCents,
+      tip_cents: c.tipCents,
       tip_percent: input.method === "CASH" ? null : o.tip_percent,
-      rounding_cents: input.roundingCents,
-      total_cents: input.totalCents,
-      paid_amount_cents: input.totalCents,
+      tax_cents: c.taxCents,
+      tax_waived_cents: waived,
+      tax_waived_by: waived > 0 ? input.employeeId : null,
+      tax_waived_reason: waived > 0 ? reason : null,
+      rounding_cents: c.roundingCents,
+      total_cents: c.totalCents,
+      paid_amount_cents: c.totalCents,
       paid_at: now,
       paid_by: input.employeeId,
     });
@@ -703,19 +731,26 @@ export const demoDb: Db = {
       recorded_by: input.employeeId,
       note: input.note,
       created_at: now,
+      tax_applied: waived === 0,
+      tax_waived_cents: waived,
+      tax_waived_by: waived > 0 ? input.employeeId : null,
+      tax_waived_reason: waived > 0 ? reason : null,
     });
-    state.tables.order_activity.push({
-      id: randomUUID(),
-      order_id: o.id,
-      ticket_id: null,
-      item_id: null,
-      employee_id: input.employeeId,
-      action: "PAYMENT_CONFIRMED",
-      from_status: null,
-      to_status: null,
-      details: `${input.method} ${o.total_cents}¢`,
-      created_at: now,
-    });
+    const act = (action: string, details: string) =>
+      state.tables.order_activity.push({
+        id: randomUUID(),
+        order_id: o.id,
+        ticket_id: null,
+        item_id: null,
+        employee_id: input.employeeId,
+        action,
+        from_status: null,
+        to_status: null,
+        details,
+        created_at: now,
+      });
+    act("PAYMENT_CONFIRMED", `${input.method} ${o.total_cents}¢${waived > 0 ? " · no tax" : ""}`);
+    if (waived > 0) act("TAX_REMOVED", `HST ${waived}¢ removed (cash) · reason: ${reason}`);
     emit("payments");
     emit("orders");
     return clone(o);

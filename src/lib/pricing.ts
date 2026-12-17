@@ -53,3 +53,37 @@ export function computeTotals(subtotalCents: number, taxRateBps: number, method:
   const { tipCents, tipPercent } = tipFor(subtotalCents, tip);
   return { subtotalCents, taxCents, tipCents, tipPercent, roundingCents: 0, totalCents: subtotalCents + taxCents + tipCents };
 }
+
+export interface CounterTotals {
+  /** Tax actually charged (0 when the cashier chose "No tax" on a cash payment). */
+  taxCents: number;
+  /** HST removed from the order's snapshot by the "No tax" choice (0 otherwise). */
+  waivedCents: number;
+  tipCents: number;
+  roundingCents: number;
+  totalCents: number;
+}
+
+/**
+ * Amount due at the counter for one order, from its frozen subtotal and tax
+ * snapshot. CASH: no tip, optional "No tax (0%)", nearest-5¢ rounding applied
+ * once to the final amount. CARD: always the order's tax, exact cents, plus a
+ * terminal tip. Shared by the payment dialog (display) and the server
+ * (authoritative; the database checks the same result again).
+ */
+export function counterTotals(
+  subtotalCents: number,
+  orderTaxCents: number,
+  method: PayMethod,
+  opts: { applyTax?: boolean; tipCents?: number } = {},
+): CounterTotals {
+  const applyTax = method === "CARD" ? true : opts.applyTax !== false;
+  const taxCents = applyTax ? orderTaxCents : 0;
+  const exact = subtotalCents + taxCents;
+  if (method === "CASH") {
+    const totalCents = cashRound(exact);
+    return { taxCents, waivedCents: orderTaxCents - taxCents, tipCents: 0, roundingCents: totalCents - exact, totalCents };
+  }
+  const tipCents = Math.max(0, Math.min(MAX_TIP_CENTS, Math.round(opts.tipCents ?? 0)));
+  return { taxCents, waivedCents: 0, tipCents, roundingCents: 0, totalCents: exact + tipCents };
+}

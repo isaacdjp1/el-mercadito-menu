@@ -23,6 +23,7 @@ interface CustomerOrder {
     subtotal_cents: number;
     tax_cents: number;
     tax_rate_bps: number;
+    tax_waived?: boolean;
     tip_cents: number;
     rounding_cents: number;
     total_cents: number;
@@ -178,7 +179,7 @@ export function OrderStatusView({ id, token, tableCode }: { id: string; token: s
                 <dd className="tabular-nums">{formatCents(data.order.subtotal_cents, lang)}</dd>
               </div>
               <div className="flex justify-between text-ink-3">
-                <dt>{t.taxLabel("HST", data.order.tax_rate_bps)}</dt>
+                <dt>{data.order.tax_waived ? t.noTax : t.taxLabel("HST", data.order.tax_rate_bps)}</dt>
                 <dd className="tabular-nums">{formatCents(data.order.tax_cents, lang)}</dd>
               </div>
               {data.order.tip_cents > 0 && (

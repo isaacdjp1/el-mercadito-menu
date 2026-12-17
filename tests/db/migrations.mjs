@@ -3,7 +3,7 @@
 // Run:       npm run test:db
 import { PGlite } from "@electric-sql/pglite";
 import fs from "node:fs";
-const [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily] = process.argv.slice(2).map((f) => fs.readFileSync(f, "utf8"));
+const [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily, cashTax] = process.argv.slice(2).map((f) => fs.readFileSync(f, "utf8"));
 let pass = 0, fail = 0;
 const ok = (c, m, x) => { if (c) { pass++; console.log("  ✓", m); } else { fail++; console.log("  ✗", m, x === undefined ? "" : JSON.stringify(x)); } };
 const throws = async (fn) => { try { await fn(); return false; } catch { return true; } };
@@ -449,19 +449,95 @@ ok(latte11.findIndex((g) => g.name_en === "Coffee flavour") < latte11.findIndex(
 ok((await db.query(`select count(*)::int c from modifier_options where name_en='Regular Milk'`)).rows[0].c === 1, "re-run added no second Regular Milk");
 ok((await db.query(`select count(*)::int c from modifier_options where archived_at is not null`)).rows[0].c === 0 && (await db.query(`select count(*)::int c from employees where can_edit_prices`)).rows[0].c === 0, "no option archived; nobody can change prices until the Boss allows it");
 
-section("Fresh database: all 11 before the menu is seeded");
+section("12/12 Optional HST on cash payments");
+const pays12 = (await db.query(`select id, kind, method, amount_cents, subtotal_cents, tax_cents, rounding_cents, recorded_by from payments order by id`)).rows;
+const paid12 = (await db.query(`select id, subtotal_cents, tax_cents, total_cents, paid_amount_cents, payment_status from orders where payment_status <> 'PENDING' order by id`)).rows;
+const act12 = (await db.query(`select count(*)::int c from order_activity`)).rows[0].c;
+await db.exec(cashTax);
+await db.exec(cashTax); // re-runnable
+const pays12b = (await db.query(`select id, kind, method, amount_cents, subtotal_cents, tax_cents, rounding_cents, recorded_by, tax_applied, tax_waived_cents, tax_waived_by, tax_waived_reason from payments order by id`)).rows;
+ok(pays12.length > 0 && JSON.stringify(pays12b.map(({ tax_applied, tax_waived_cents, tax_waived_by, tax_waived_reason, ...r }) => r)) === JSON.stringify(pays12), `existing payments untouched (${pays12.length} rows)`);
+ok(pays12b.every((p) => p.tax_applied === true && p.tax_waived_cents === 0 && p.tax_waived_by === null && p.tax_waived_reason === null), "existing payments are marked as taxed, nothing waived");
+ok(JSON.stringify((await db.query(`select id, subtotal_cents, tax_cents, total_cents, paid_amount_cents, payment_status from orders where payment_status <> 'PENDING' order by id`)).rows) === JSON.stringify(paid12), "historical paid orders unchanged");
+ok((await db.query(`select count(*)::int c from order_activity`)).rows[0].c === act12, "migration writes no activity");
+ok((await db.query(`select count(*)::int c from orders where tax_waived_cents <> 0`)).rows[0].c === 0, "no order has tax removed by the migration");
+
+// An order like the brief's example: $3.75 + $0.49 HST.
+const newOrder12 = async (n, sub = 375, tax = 49) => {
+  const id = (await db.query(`select (place_order($1::jsonb)->'order'->>'id') id`, [payload(n)])).rows[0].id;
+  await db.query(`update orders set subtotal_cents=$2::int, tax_cents=$3::int, total_cents=$2::int+$3::int where id=$1`, [id, sub, tax]);
+  return id;
+};
+const v2 = (o, m, tip, rnd, tot, apply, reason, emp = barista) =>
+  db.query(`select confirm_payment_v2($1::uuid, $2, $3, $4, $5, $6, 'n', $7, $8) r`, [o, m, tip, rnd, tot, emp, apply, reason]);
+const ord12 = async (id) => (await db.query(`select subtotal_cents, tax_cents, tax_waived_cents, tax_waived_by, tax_waived_reason, rounding_cents, total_cents, paid_amount_cents, payment_status, paid_method from orders where id=$1`, [id])).rows[0];
+const pay12 = async (id) => (await db.query(`select * from payments where order_id=$1 and kind='PAYMENT'`, [id])).rows;
+
+const cw = await newOrder12(1201);
+ok(await throws(() => v2(cw, "CASH", 0, 0, 424, true, null)), "cash with tax: an unrounded total is rejected (server recomputes)");
+ok(await throws(() => v2(cw, "CASH", 0, 1, 375, true, null)), "cash with tax: a total without the tax is rejected");
+ok((await ord12(cw)).payment_status === "PENDING", "rejected attempts change nothing");
+await v2(cw, "CASH", 0, 1, 425, true, null);
+let r12 = await ord12(cw), p12 = await pay12(cw);
+ok(r12.tax_cents === 49 && r12.rounding_cents === 1 && r12.total_cents === 425 && r12.tax_waived_cents === 0 && r12.payment_status === "PAID", "cash with HST: $3.75 + $0.49 = $4.24 → $4.25 (rounding +1¢)", r12);
+ok(p12.length === 1 && p12[0].tax_applied && p12[0].tax_cents === 49 && p12[0].amount_cents === 425, "payment row: tax applied, $0.49 HST, $4.25 collected", p12[0]);
+
+const cn = await newOrder12(1202);
+ok(await throws(() => v2(cn, "CASH", 0, 0, 375, false, null)), "no tax without a reason is rejected");
+ok(await throws(() => v2(cn, "CASH", 0, 0, 375, false, " ")), "a blank reason is rejected");
+ok(await throws(() => v2(cn, "CASH", 0, 1, 425, false, "Exempt customer")), "no tax with the taxed total is rejected");
+await v2(cn, "CASH", 0, 0, 375, false, "Exempt customer");
+r12 = await ord12(cn); p12 = await pay12(cn);
+ok(r12.subtotal_cents === 375 && r12.tax_cents === 0 && r12.tax_waived_cents === 49 && r12.rounding_cents === 0 && r12.total_cents === 375, "cash without HST: subtotal kept $3.75, HST $0.00, total $3.75, $0.49 recorded as removed", r12);
+ok(r12.tax_waived_by === barista && r12.tax_waived_reason === "Exempt customer", "order records who removed the tax and why");
+ok(p12[0].tax_applied === false && p12[0].tax_cents === 0 && p12[0].tax_waived_cents === 49 && p12[0].tax_waived_by === barista && p12[0].amount_cents === 375 && p12[0].subtotal_cents === 375, "payment row: no tax, $0.49 waived, employee, $3.75 collected", p12[0]);
+const taxAct = (await db.query(`select employee_id, details, created_at from order_activity where order_id=$1 and action='TAX_REMOVED'`, [cn])).rows;
+ok(taxAct.length === 1 && taxAct[0].employee_id === barista && /49¢/.test(taxAct[0].details) && /Exempt customer/.test(taxAct[0].details) && taxAct[0].created_at, "audit: TAX_REMOVED with employee, order, time, amount and reason", taxAct);
+ok((await db.query(`select count(*)::int c from order_activity where order_id=$1 and action='TAX_REMOVED'`, [cw])).rows[0].c === 0, "no TAX_REMOVED event when tax was charged");
+
+const cr = await newOrder12(1203, 377, 49); // 4.26 with tax → 4.25 ; 3.77 without → 3.75
+await v2(cr, "CASH", 0, -2, 375, false, "Exempt");
+r12 = await ord12(cr);
+ok(r12.total_cents === 375 && r12.rounding_cents === -2, "no tax still uses cash rounding: $3.77 → $3.75", r12);
+
+const cc = await newOrder12(1204);
+ok(await throws(() => v2(cc, "CARD", 0, 0, 375, false, "Try")), "card with no tax is rejected by the database");
+ok(await throws(() => v2(cc, "CARD", 0, 1, 425, true, null)), "card never gets cash rounding");
+await v2(cc, "CARD", 100, 0, 524, true, null);
+r12 = await ord12(cc); p12 = await pay12(cc);
+ok(r12.tax_cents === 49 && r12.total_cents === 524 && p12[0].tax_applied && p12[0].tip_cents === 100, "card: HST always charged, exact cents + terminal tip", r12);
+
+ok(await throws(() => v2(cn, "CASH", 0, 0, 375, false, "again")), "duplicate confirmation of the same order is refused");
+ok(await throws(() => v2(cw, "CASH", 0, 1, 425, true, null)), "duplicate (taxed) confirmation is refused");
+const cd = await newOrder12(1205);
+await db.query(`select confirm_payment($1::uuid, 'CASH', 0, 1, 425, $2, 'old path')`, [cd, barista]);
+ok(await throws(() => v2(cd, "CASH", 0, 0, 375, false, "late")), "an order paid through the old function can't be paid again with no tax");
+ok((await pay12(cd)).length === 1 && (await pay12(cn)).length === 1 && (await pay12(cw)).length === 1, "still exactly one payment per order");
+ok(await throws(() => db.query(`insert into payments (order_id, kind, method, amount_cents, subtotal_cents, tax_cents, tip_cents, rounding_cents, recorded_by, tax_applied) values ($1,'REFUND','CARD',375,375,0,0,0,$2,false)`, [cc, barista])), "a card row can't be marked tax-free (constraint)");
+
+// Refund of a no-tax payment mirrors what was collected.
+await db.query(`select refund_payment($1::uuid, $2, 'test refund')`, [cn, legacyAdmin]);
+const ref12 = (await db.query(`select amount_cents, tax_cents from payments where order_id=$1 and kind='REFUND'`, [cn])).rows[0];
+ok(ref12.amount_cents === 375 && ref12.tax_cents === 0, "refund of a no-tax payment returns $3.75 with no HST", ref12);
+
+const ct = await newOrder12(1206, 500, 0);
+ok(await throws(() => v2(ct, "CASH", 0, 0, 500, false, "nothing")), "an order without tax has nothing to remove");
+ok(!(await db.query(`select has_function_privilege('anon','confirm_payment_v2(uuid,text,int,int,int,uuid,text,boolean,text)','EXECUTE') v`)).rows[0].v && !(await db.query(`select has_function_privilege('authenticated','confirm_payment_v2(uuid,text,int,int,int,uuid,text,boolean,text)','EXECUTE') v`)).rows[0].v, "browsers can't call confirm_payment_v2");
+ok(await priv(db, "service_role", "payments", "SELECT") && (await db.query(`select has_function_privilege('service_role','confirm_payment_v2(uuid,text,int,int,int,uuid,text,boolean,text)','EXECUTE') v`)).rows[0].v, "the server can call it");
+
+section("Fresh database: all 12 before the menu is seeded");
 const fresh = new PGlite();
 await fresh.exec(`create role anon; create role authenticated; create role service_role;
   create schema auth; create table auth.users (id uuid primary key);
   create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.uid', true),'')::uuid $$;
   create schema storage; create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
   create publication supabase_realtime;`);
-for (const m of [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily]) await fresh.exec(m);
+for (const m of [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily, cashTax]) await fresh.exec(m);
 // Like a Supabase project created with "Grant API access to new tables automatically" OFF: no grants but ours.
 ok(await priv(fresh, "anon", "products", "SELECT") && await priv(fresh, "authenticated", "station_tickets", "SELECT") && !(await priv(fresh, "anon", "products", "INSERT")), "fresh project: browsers can read (RLS applies) but not write");
 ok(await priv(fresh, "service_role", "products", "INSERT") && (await fresh.query(`select has_sequence_privilege('service_role','public.order_number_seq','USAGE') v`)).rows[0].v, "fresh project: the server can write and number orders");
 ok(!(await fresh.query(`select has_function_privilege('anon','place_order(jsonb)','EXECUTE') v`)).rows[0].v && (await fresh.query(`select has_function_privilege('anon','current_staff_role()','EXECUTE') v`)).rows[0].v, "fresh project: anon can't call place_order but can evaluate RLS");
-ok((await fresh.query(`select count(*)::int c from modifier_groups`)).rows[0].c === 0, "all 11 apply on an empty database; modifiers come from the seed script, not the migration");
+ok((await fresh.query(`select count(*)::int c from modifier_groups`)).rows[0].c === 0, "all 12 apply on an empty database; modifiers come from the seed script, not the migration");
 ok((await fresh.query(`select count(*)::int c from roles`)).rows[0].c === 3, "roles: ADMIN, KITCHEN, BARISTA");
 const fst = (await fresh.query(`select completed_at, claimed_at, failed_attempts from initial_setup`)).rows;
 ok(fst.length === 1 && fst[0].completed_at === null && fst[0].claimed_at === null && fst[0].failed_attempts === 0, "empty database: initial setup is open (no Boss yet)", fst);
