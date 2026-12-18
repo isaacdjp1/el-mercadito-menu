@@ -276,6 +276,13 @@ plus 800 × 1280 and 1024 × 768 tablets in portrait and landscape. None scrolls
 off, and the READY button is at least 64 px tall. Admin → Devices & Printers was checked at 390, 768 and
 1280 px.
 
+Full responsive sweep (`tests/visual/responsive-sweep.mjs`): 401 screen × width checks ran. The kitchen and
+barista boards passed at every width. Two failures, both on Admin → Table balances at 1024 px wide: amounts
+of $200 or more ("$227.72 CAD") are 5 px wider than their column. That screen was not changed here; it shows
+up because the test runs left large demo balances. The last three screens (cashier payment dialog,
+`/manage`, `/time`) did not finish, because the test computer kept suspending headless Chrome. Those screens
+were not changed either.
+
 Existing tests that described the old kitchen Accept / Start flow were updated to the new behaviour. Their
 other checks are unchanged.
 
