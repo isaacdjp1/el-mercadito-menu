@@ -17,7 +17,7 @@ import { takesPayments } from "@/lib/types";
  * Use Supabase (see README) for anything real or multi-instance.
  */
 
-const CURRENT_VERSION = 10;
+const CURRENT_VERSION = 11;
 
 interface DemoState {
   version: number;
@@ -114,6 +114,8 @@ function freshState(): DemoState {
       employee_sound_settings: [],
       payment_settlements: [],
       staff_push_subscriptions: [],
+      print_devices: [],
+      print_jobs: [],
     },
     credentials: [],
   };
@@ -329,6 +331,11 @@ function upgrade(state: DemoState): boolean {
     for (const o of state.tables.modifier_options) o.archived_at ??= null;
     for (const e of state.tables.employees) e.can_edit_prices ??= false;
     upgradeModifiersV9(state);
+  }
+  if (state.version < 11) {
+    // Twin of 20261227000000_kitchen_printing.sql (new tables only).
+    t.print_devices ??= [];
+    t.print_jobs ??= [];
   }
   if (state.version < 10) {
     // Twin of 20261225000000_cash_tax_option.sql: existing payments were taxed.
@@ -570,6 +577,7 @@ export const demoDb: Db = {
       if (table === "product_modifier_groups") delete row.id;
       return row;
     });
+    demoConstraints(table, out);
     (demoState().tables[table] as unknown as Record<string, unknown>[]).push(...out);
     emit(table);
     return clone(out) as never;
@@ -579,6 +587,7 @@ export const demoDb: Db = {
     const rows = (demoState().tables[table] as unknown as Record<string, unknown>[]).filter(
       (r) => matches(r, filter as Record<string, Cond>),
     );
+    if (table === "print_jobs" || table === "print_devices") demoConstraints(table, rows.map((r) => ({ ...r, ...(patch as Record<string, unknown>) })), rows);
     for (const r of rows) Object.assign(r, patch);
     if (rows.length) emit(table);
     return clone(rows) as never;
@@ -837,3 +846,33 @@ export const demoDb: Db = {
     return clone(o);
   },
 };
+
+/**
+ * The demo twin of the unique indexes and the kitchen-only trigger of
+ * 20261227000000_kitchen_printing.sql, so tests see the same refusals.
+ */
+function demoConstraints(table: string, rows: Record<string, unknown>[], replacing: Record<string, unknown>[] = []) {
+  const st = demoState().tables;
+  const unique = (list: Record<string, unknown>[], col: string) => {
+    for (const r of rows) {
+      if (r[col] == null) continue;
+      if (list.some((x) => !replacing.includes(x) && x[col] === r[col]) || rows.filter((y) => y[col] === r[col]).length > 1)
+        throw new Error(`duplicate key value violates unique constraint "${table}_${col}_key"`);
+    }
+  };
+  if (table === "print_devices") {
+    unique(st.print_devices as unknown as Record<string, unknown>[], "token_hash");
+    unique(st.print_devices as unknown as Record<string, unknown>[], "pairing_code_hash");
+    if (rows.some((r) => r.station !== undefined && r.station !== "KITCHEN")) throw new Error("print_devices_station_check");
+  }
+  if (table === "print_jobs") {
+    unique(st.print_jobs as unknown as Record<string, unknown>[], "idempotency_key");
+    for (const r of rows) {
+      if (!st.print_devices.some((d) => d.id === r.device_id && d.station === "KITCHEN")) throw new Error("Print jobs can only go to a kitchen printer");
+      if (r.ticket_id && !st.station_tickets.some((t) => t.id === r.ticket_id && t.station === "KITCHEN" && t.order_id === r.order_id))
+        throw new Error("Only kitchen tickets can be printed");
+      const items = (r.payload as { items?: { station?: string }[] } | undefined)?.items;
+      if (Array.isArray(items) && items.some((i) => i.station !== "KITCHEN")) throw new Error("A kitchen ticket may only contain kitchen items");
+    }
+  }
+}

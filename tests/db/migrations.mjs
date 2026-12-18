@@ -3,7 +3,7 @@
 // Run:       npm run test:db
 import { PGlite } from "@electric-sql/pglite";
 import fs from "node:fs";
-const [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily, cashTax, barType] = process.argv.slice(2).map((f) => fs.readFileSync(f, "utf8"));
+const [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily, cashTax, barType, printing] = process.argv.slice(2).map((f) => fs.readFileSync(f, "utf8"));
 let pass = 0, fail = 0;
 const ok = (c, m, x) => { if (c) { pass++; console.log("  ✓", m); } else { fail++; console.log("  ✗", m, x === undefined ? "" : JSON.stringify(x)); } };
 const throws = async (fn) => { try { await fn(); return false; } catch { return true; } };
@@ -547,19 +547,53 @@ ok((await placed13(barPayload(1305, ""))).order_type === null, "empty value stor
 ok((await db.query(`select count(*)::int c from station_tickets`)).rows[0].c === tk13 + 8, "only the 4 new orders added tickets (2 stations each); nothing else touched");
 ok(!(await db.query(`select has_function_privilege('anon','place_order(jsonb)','EXECUTE') v`)).rows[0].v && (await db.query(`select has_function_privilege('service_role','place_order(jsonb)','EXECUTE') v`)).rows[0].v, "place_order stays server-only");
 
-section("Fresh database: all 13 before the menu is seeded");
+section("14/14 Kitchen printing (devices + print queue)");
+const ord14 = JSON.stringify((await db.query(`select * from orders order by id`)).rows);
+const tk14 = JSON.stringify((await db.query(`select * from station_tickets order by id`)).rows);
+const it14 = JSON.stringify((await db.query(`select * from order_items order by id`)).rows);
+const pay14 = JSON.stringify((await db.query(`select * from payments order by id`)).rows);
+await db.exec(printing);
+await db.exec(printing); // re-runnable
+ok(JSON.stringify((await db.query(`select * from orders order by id`)).rows) === ord14 && JSON.stringify((await db.query(`select * from station_tickets order by id`)).rows) === tk14 && JSON.stringify((await db.query(`select * from order_items order by id`)).rows) === it14 && JSON.stringify((await db.query(`select * from payments order by id`)).rows) === pay14, "orders, tickets, items and payments unchanged");
+const dev = (await db.query(`insert into print_devices(name) values ('Kitchen printer') returning *`)).rows[0];
+ok(dev.station === "KITCHEN" && dev.paper_width_mm === 80 && dev.auto_print === true && dev.encoding === "PC850" && dev.language === "en", "device defaults: KITCHEN, 80 mm, auto print, PC850, English");
+ok(await throws(() => db.query(`insert into print_devices(name, station) values ('Bar printer','BARISTA')`)), "a device can only be a KITCHEN printer");
+ok(await throws(() => db.query(`insert into print_devices(name, paper_width_mm) values ('x', 70)`)), "paper width is 58 or 80 mm");
+const pOrd = (await db.query(`select place_order($1::jsonb) r`, [payload(1401)])).rows[0].r.order;
+const kT = (await db.query(`select id from station_tickets where order_id=$1 and station='KITCHEN'`, [pOrd.id])).rows[0].id;
+const bT = (await db.query(`select id from station_tickets where order_id=$1 and station='BARISTA'`, [pOrd.id])).rows[0].id;
+const kp = (items) => JSON.stringify({ version: 1, kind: "ORIGINAL", items });
+const job = async (ticket, key, items = [{ station: "KITCHEN", quantity: 1, name: "Eggs" }], order = pOrd.id, kind = "ORIGINAL") =>
+  db.query(`insert into print_jobs(device_id, ticket_id, order_id, kind, idempotency_key, payload) values ($1,$2,$3,$4,$5,$6::jsonb) returning *`, [dev.id, ticket, order, kind, key, kp(items)]);
+const j1 = (await job(kT, `orig:${kT}:${dev.id}`)).rows[0];
+ok(j1.status === "PENDING" && j1.attempts === 0, "a kitchen ticket can be queued (PENDING)");
+ok(await throws(() => job(kT, `orig:${kT}:${dev.id}`)), "the same ticket can't be queued twice for a printer (idempotency key)");
+ok(await throws(() => job(bT, `orig:${bT}:${dev.id}`)), "a Barista ticket can never be queued for printing");
+ok(await throws(() => job(kT, `x1`, [{ station: "KITCHEN", name: "Eggs" }, { station: "BARISTA", name: "Latte" }])), "a payload with a Barista item is refused");
+ok(await throws(() => job(kT, `x2`, [{ name: "no station" }])), "a payload item without station KITCHEN is refused");
+const otherOrder = (await db.query(`select place_order($1::jsonb) r`, [payload(1402)])).rows[0].r.order;
+ok(await throws(() => job(kT, `x3`, undefined, otherOrder.id)), "ticket and order must match");
+ok(await throws(() => db.query(`update print_jobs set ticket_id=$1 where id=$2`, [bT, j1.id])), "an existing job can't be switched to a Barista ticket");
+ok(await throws(() => db.query(`insert into print_jobs(device_id, ticket_id, order_id, kind, idempotency_key, payload) values ($1,null,null,'ORIGINAL','x4','{}')`, [dev.id])), "a ticket job needs its ticket (only TEST jobs have none)");
+ok((await db.query(`insert into print_jobs(device_id, kind, idempotency_key, payload) values ($1,'TEST','t1','{"items":[]}') returning kind`, [dev.id])).rows[0].kind === "TEST", "test prints need no ticket");
+ok(await throws(() => db.query(`insert into print_jobs(device_id, kind, idempotency_key, payload, status) values ($1,'TEST','t2','{}','LOST')`, [dev.id])), "unknown job status refused");
+ok((await db.query(`select relrowsecurity r from pg_class where relname in ('print_devices','print_jobs')`)).rows.every((r) => r.r), "RLS on for both tables");
+ok(!(await priv(db, "anon", "print_devices", "SELECT")) && !(await priv(db, "authenticated", "print_jobs", "SELECT")) && !(await priv(db, "anon", "print_jobs", "INSERT")) && await priv(db, "service_role", "print_jobs", "INSERT"), "server only: browsers can't read or write printers or jobs");
+ok(!(await priv(db, "authenticated", "print_devices", "UPDATE")), "browsers can't change printers or tokens");
+
+section("Fresh database: all 14 before the menu is seeded");
 const fresh = new PGlite();
 await fresh.exec(`create role anon; create role authenticated; create role service_role;
   create schema auth; create table auth.users (id uuid primary key);
   create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.uid', true),'')::uuid $$;
   create schema storage; create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
   create publication supabase_realtime;`);
-for (const m of [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily, cashTax, barType]) await fresh.exec(m);
+for (const m of [init, pay, cashier, staff, final, promos, grants, setup, flow, sounds, daily, cashTax, barType, printing]) await fresh.exec(m);
 // Like a Supabase project created with "Grant API access to new tables automatically" OFF: no grants but ours.
 ok(await priv(fresh, "anon", "products", "SELECT") && await priv(fresh, "authenticated", "station_tickets", "SELECT") && !(await priv(fresh, "anon", "products", "INSERT")), "fresh project: browsers can read (RLS applies) but not write");
 ok(await priv(fresh, "service_role", "products", "INSERT") && (await fresh.query(`select has_sequence_privilege('service_role','public.order_number_seq','USAGE') v`)).rows[0].v, "fresh project: the server can write and number orders");
 ok(!(await fresh.query(`select has_function_privilege('anon','place_order(jsonb)','EXECUTE') v`)).rows[0].v && (await fresh.query(`select has_function_privilege('anon','current_staff_role()','EXECUTE') v`)).rows[0].v, "fresh project: anon can't call place_order but can evaluate RLS");
-ok((await fresh.query(`select count(*)::int c from modifier_groups`)).rows[0].c === 0, "all 13 apply on an empty database; modifiers come from the seed script, not the migration");
+ok((await fresh.query(`select count(*)::int c from modifier_groups`)).rows[0].c === 0, "all 14 apply on an empty database; modifiers come from the seed script, not the migration");
 ok((await fresh.query(`select count(*)::int c from roles`)).rows[0].c === 3, "roles: ADMIN, KITCHEN, BARISTA");
 const fst = (await fresh.query(`select completed_at, claimed_at, failed_attempts from initial_setup`)).rows;
 ok(fst.length === 1 && fst[0].completed_at === null && fst[0].claimed_at === null && fst[0].failed_attempts === 0, "empty database: initial setup is open (no Boss yet)", fst);
@@ -567,5 +601,6 @@ ok(!(await priv(fresh, "anon", "initial_setup", "SELECT")) && await priv(fresh, 
 ok(!(await priv(fresh, "anon", "push_subscriptions", "SELECT")) && !(await priv(fresh, "authenticated", "push_config", "SELECT")) && await priv(fresh, "service_role", "push_subscriptions", "INSERT"), "fresh project: push tables are server only");
 ok(!(await priv(fresh, "anon", "payment_settlements", "SELECT")) && !(await priv(fresh, "anon", "staff_push_subscriptions", "SELECT")) && !(await priv(fresh, "anon", "daily_order_counters", "SELECT")), "fresh project: settlements, staff push and counters are server only");
 ok(!(await priv(fresh, "anon", "employee_sound_settings", "SELECT")) && await priv(fresh, "service_role", "employee_sound_settings", "INSERT") && (await fresh.query(`select public from storage.buckets where id='staff-sounds'`)).rows[0]?.public === false, "fresh project: personal sounds are server only, bucket private");
+ok(!(await priv(fresh, "anon", "print_devices", "SELECT")) && !(await priv(fresh, "anon", "print_jobs", "SELECT")) && await priv(fresh, "service_role", "print_devices", "INSERT"), "fresh project: printers and print jobs are server only");
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

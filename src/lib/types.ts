@@ -510,6 +510,83 @@ export interface EmployeeSoundSettings {
   updated_at: string;
 }
 
+/** A paired Kitchen Print Agent (server only; the token and pairing code are stored as hashes). */
+export interface PrintDevice {
+  id: string;
+  name: string;
+  station: "KITCHEN";
+  connection: "WINDOWS" | "NETWORK" | "TEXT";
+  printer_name: string | null;
+  printer_model: string | null;
+  network_host: string | null;
+  network_port: number | null;
+  paper_width_mm: 58 | 80;
+  encoding: "PC850" | "ASCII";
+  language: Lang;
+  auto_print: boolean;
+  active: boolean;
+  token_hash: string | null;
+  pairing_code_hash: string | null;
+  pairing_expires_at: string | null;
+  paired_at: string | null;
+  last_seen_at: string | null;
+  last_print_at: string | null;
+  last_error: string | null;
+  agent_version: string | null;
+  agent_host: string | null;
+  available_printers: string[];
+  created_by: string | null;
+  created_at: string;
+  revoked_at: string | null;
+}
+
+export type PrintJobStatus = "PENDING" | "PRINTING" | "PRINTED" | "FAILED" | "CANCELLED";
+
+/** What the kitchen printer receives: kitchen items only, no payment or contact details. */
+export interface KitchenPrintPayload {
+  version: 1;
+  kind: "ORIGINAL" | "REPRINT" | "TEST";
+  restaurant: string;
+  order_number: number | null;
+  table: string | null;
+  order_type: OrderType | null;
+  received_at: string;
+  /** Local time, already formatted for America/Toronto ("12:45 PM"). */
+  received_local: string;
+  printed_for: string;
+  order_notes: string | null;
+  items: {
+    station: "KITCHEN";
+    quantity: number;
+    name: string;
+    choices: { label: string; value: string }[];
+    extras: string[];
+    notes: string | null;
+  }[];
+  reprint_of?: string | null;
+  reprinted_local?: string | null;
+}
+
+export interface PrintJob {
+  id: string;
+  device_id: string;
+  ticket_id: string | null;
+  order_id: string | null;
+  kind: "ORIGINAL" | "REPRINT" | "TEST";
+  idempotency_key: string;
+  status: PrintJobStatus;
+  payload: KitchenPrintPayload;
+  attempts: number;
+  next_attempt_at: string;
+  claimed_at: string | null;
+  claim_expires_at: string | null;
+  printed_at: string | null;
+  last_error: string | null;
+  requested_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface AppSetting {
   key: string;
   value: unknown;
@@ -544,6 +621,8 @@ export interface TableRow {
   employee_sound_settings: EmployeeSoundSettings;
   payment_settlements: PaymentSettlement;
   staff_push_subscriptions: StaffPushSubscriptionRow;
+  print_devices: PrintDevice;
+  print_jobs: PrintJob;
 }
 export type TableName = keyof TableRow;
 

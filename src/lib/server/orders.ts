@@ -10,6 +10,7 @@ import { getSettings } from "./settings";
 import { notifyOrder } from "./push";
 import { notifyStaff } from "./staff-push";
 import { cancelOrderWithReason } from "./order-flow";
+import { kitchenPrinterStatus, queueOrderForPrinting, reprintTicket } from "./printing";
 import type {
   ModifierGroup,
   ModifierOption,
@@ -282,6 +283,10 @@ export async function placeOrder(body: PlaceOrderBody) {
     },
     items,
   });
+  // Kitchen receives its ticket automatically (no Accept button) and it goes to
+  // the kitchen printer. Both are idempotent, so a retried request is harmless.
+  await autoReceiveKitchen(order.id);
+  await queueOrderForPrinting(order.id);
   if (!duplicate)
     for (const station of new Set(items.map((i) => i.station)))
       notifyStaff({ station }, { kind: "new", station, order: order.order_number, table: orderType ? `${table.name} · ${orderTypeBilingual(orderType)}` : table.name });
@@ -340,6 +345,7 @@ export async function getCustomerOrder(id: string, token: string) {
     d.select("order_items", { order_id: id }, { order: [{ col: "created_at" }] }),
     d.select("station_tickets", { order_id: id }),
   ]);
+  const autoTickets = new Set(tickets.filter((t) => isAutoReceived(t) && !order.accepted_at).map((t) => t.id));
   return {
     order: {
       id: order.id,
@@ -369,7 +375,7 @@ export async function getCustomerOrder(id: string, token: string) {
       completed_at: order.completed_at,
       cancelled_at: order.cancelled_at,
     },
-    tickets: tickets.map((t) => ({ station: t.station, status: t.status })),
+    tickets: tickets.map((t) => ({ station: t.station, status: customerStatus(t, order.accepted_at ?? null) })),
     items: items.map((i) => ({
       id: i.id,
       name_en: i.name_en,
@@ -380,17 +386,55 @@ export async function getCustomerOrder(id: string, token: string) {
       extras: i.extras ?? [],
       notes: i.notes,
       station: i.station,
-      status: i.status,
+      status: i.status === "ACCEPTED" && autoTickets.has(i.ticket_id) ? ("NEW" as const) : i.status,
     })),
   };
+}
+
+/**
+ * A kitchen ticket the kitchen received automatically is not an acceptance of
+ * the order: until the counter accepts it (or the kitchen finishes), the
+ * customer still sees it as received / new.
+ */
+function customerStatus(t: StationTicket, orderAcceptedAt: string | null): Status {
+  return isAutoReceived(t) && !orderAcceptedAt ? "NEW" : t.status;
 }
 
 // ───────────────────────────── Station boards ───────────────────────────────
 
 const ACTIVE: Status[] = ["NEW", "ACCEPTED", "PREPARING", "READY"];
 
+/** Kitchen ticket received automatically, not yet worked on (no employee accepted it). */
+export function isAutoReceived(t: Pick<StationTicket, "station" | "status" | "accepted_by">) {
+  return t.station === "KITCHEN" && t.status === "ACCEPTED" && !t.accepted_by;
+}
+
+/**
+ * The kitchen never presses Accept: its ticket is received the moment the
+ * order is placed. Conditional (NEW and never accepted), so it runs once per
+ * ticket however often it is called, and historical tickets are not touched.
+ * The customer's order is NOT accepted by this (that stays the counter's job).
+ */
+export async function autoReceiveKitchen(orderId: string) {
+  const d = db();
+  const now = new Date().toISOString();
+  const won = await d.update("station_tickets", { order_id: orderId, station: "KITCHEN", status: "NEW", accepted_at: null }, { status: "ACCEPTED", accepted_at: now });
+  for (const t of won) {
+    await d.update("order_items", { ticket_id: t.id, status: "NEW" }, { status: "ACCEPTED", accepted_at: now });
+    await log({ order_id: t.order_id, ticket_id: t.id, employee_id: null, action: "TICKET_AUTO_RECEIVED", from_status: "NEW", to_status: "ACCEPTED", details: "Kitchen received it automatically" });
+  }
+  return won.length;
+}
+
 export async function getStationBoard(station: Station) {
   const d = db();
+  if (station === "KITCHEN") {
+    // Safety net: a kitchen ticket from the last 12 h still waiting as NEW
+    // (placed before this version, or the server stopped mid-request).
+    const recent = new Date(Date.now() - 12 * 3_600_000).toISOString();
+    const waiting = await d.select("station_tickets", { station: "KITCHEN", status: "NEW", created_at: { gte: recent } });
+    for (const orderId of new Set(waiting.map((t) => t.order_id))) await autoReceiveKitchen(orderId);
+  }
   const since = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
   const [active, done] = await Promise.all([
     d.select("station_tickets", { station, status: { in: ACTIVE } }, { order: [{ col: "created_at" }] }),
@@ -429,6 +473,7 @@ export async function getStationBoard(station: Station) {
   return {
     tickets: views,
     employees: employees.map((e) => ({ id: e.id, full_name: e.full_name, role: e.role, active: e.active })),
+    ...(station === "KITCHEN" ? { printers: await kitchenPrinterStatus() } : {}),
   };
 }
 
@@ -486,7 +531,7 @@ async function loadTicket(id: string) {
   return t;
 }
 
-export type TicketAction = "accept" | "start" | "ready_all" | "complete" | "reassign";
+export type TicketAction = "accept" | "start" | "ready_all" | "complete" | "reassign" | "ready" | "reprint";
 
 export async function ticketAction(
   staff: StaffSession,
@@ -497,8 +542,49 @@ export async function ticketAction(
   const d = db();
   const t = await loadTicket(ticketId);
   assertStationAccess(staff, t.station);
-  if (t.status === "CANCELLED") throw new HttpError(409, "This order was cancelled");
+  if (t.status === "CANCELLED") throw new HttpError(409, "This order was cancelled", "ORDER_CANCELLED");
   const now = new Date().toISOString();
+
+  if (action === "reprint") {
+    await reprintTicket(staff, t.id);
+    return;
+  }
+
+  if (action === "ready") {
+    // Kitchen: the one button. Any kitchen employee (no ownership), one winner.
+    if (t.station !== "KITCHEN") throw new HttpError(400, "The Barista keeps its own workflow", "KITCHEN_ONLY");
+    if (t.status === "READY" || t.status === "COMPLETED")
+      throw new HttpError(409, `Already marked ready${t.assigned_employee_id ? ` by ${await employeeName(t.assigned_employee_id)}` : ""}`, "ALREADY_READY");
+    const won = await d.update(
+      "station_tickets",
+      { id: t.id, status: t.status },
+      {
+        status: "READY",
+        ready_at: now,
+        assigned_employee_id: t.assigned_employee_id ?? staff.id,
+        accepted_at: t.accepted_at ?? now,
+        started_at: t.started_at ?? t.accepted_at ?? now,
+        started_by: t.started_by ?? staff.id,
+        completed_at: null,
+        completed_by: null,
+      },
+    );
+    if (!won.length) {
+      const again = await loadTicket(t.id);
+      throw new HttpError(409, again.status === "CANCELLED" ? "This order was cancelled" : `Already marked ready by ${await employeeName(again.assigned_employee_id)}`, again.status === "CANCELLED" ? "ORDER_CANCELLED" : "ALREADY_READY");
+    }
+    const items = await d.update(
+      "order_items",
+      { ticket_id: t.id, status: { in: ["NEW", "ACCEPTED", "PREPARING"] } },
+      { status: "READY", ready_by: staff.id, ready_at: now },
+    );
+    for (const i of items) if (!i.started_at) await d.update("order_items", { id: i.id, started_at: null }, { started_at: t.accepted_at ?? now, prepared_by: staff.id });
+    await log({ order_id: t.order_id, ticket_id: t.id, employee_id: staff.id, action: "TICKET_READY", from_status: t.status, to_status: "READY", details: `${items.length} item(s)` });
+    const owned = await d.update("orders", { id: t.order_id, handled_by: null }, { handled_by: staff.id, handled_at: now });
+    if (owned.length) await log({ order_id: t.order_id, ticket_id: t.id, employee_id: staff.id, action: "ORDER_OWNER_SET" });
+    await recomputeOrder(t.order_id, staff.id);
+    return;
+  }
 
   if (action === "accept") {
     if (t.status !== "NEW" || t.assigned_employee_id)
@@ -556,7 +642,9 @@ export async function ticketAction(
     const items = await d.select("order_items", { ticket_id: t.id, status: { in: ["ACCEPTED", "PREPARING"] } });
     for (const i of items) await setItem(staff, i, "READY", now);
   } else if (action === "complete") {
-    await assertOwner(staff, t);
+    // Kitchen "Picked up" is optional and open to any kitchen employee.
+    if (t.station !== "KITCHEN") await assertOwner(staff, t);
+    else if (t.status !== "READY") throw new HttpError(409, t.status === "COMPLETED" ? "Already picked up" : "Mark it ready first", "NOT_READY");
     const items = await d.select("order_items", { ticket_id: t.id });
     const notReady = items.filter((i) => !["READY", "COMPLETED", "CANCELLED"].includes(i.status));
     if (notReady.length)
@@ -639,8 +727,11 @@ async function recomputeOrder(orderId: string, employeeId: string | null) {
   const order = (await d.select("orders", { id: orderId }))[0];
   if (!order || order.status === "CANCELLED") return;
   const tickets = (await d.select("station_tickets", { order_id: orderId })).filter((t) => t.status !== "CANCELLED");
-  const min = Math.min(...tickets.map((t) => rank[t.status]));
-  const max = Math.max(...tickets.map((t) => rank[t.status]));
+  // A kitchen ticket received automatically counts as NEW here: only the
+  // counter, or real progress (ready), moves the customer's order on.
+  const r = (t: StationTicket) => (isAutoReceived(t) ? rank.NEW : rank[t.status]);
+  const min = Math.min(...tickets.map(r));
+  const max = Math.max(...tickets.map(r));
   let next: Status;
   if (min === rank.COMPLETED) next = "COMPLETED";
   else if (min >= rank.READY) next = "READY";
@@ -668,7 +759,9 @@ async function recomputeOrder(orderId: string, employeeId: string | null) {
   const won = await d.update("orders", { id: orderId, status: order.status }, patch);
   if (!won.length) return;
   await log({ order_id: orderId, employee_id: employeeId, action: `ORDER_${next}`, from_status: order.status, to_status: next });
-  if (order.status === "NEW" && rank[next] >= rank.ACCEPTED) notifyOrder(orderId, next === "READY" ? "ready" : "accepted");
+  // From NEW the customer hears the step actually reached (the kitchen's
+  // READY can move a mixed order straight to "being prepared").
+  if (order.status === "NEW" && next === "ACCEPTED") notifyOrder(orderId, "accepted");
   else if (next === "PREPARING") notifyOrder(orderId, "preparing");
   else if (next === "READY") notifyOrder(orderId, "ready");
   else if (next === "COMPLETED") notifyOrder(orderId, "completed");

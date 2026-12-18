@@ -4,7 +4,7 @@ import { ticketAction } from "@/lib/server/orders";
 import { handle } from "@/lib/server/http";
 
 const schema = z.object({
-  action: z.enum(["accept", "start", "ready_all", "complete", "reassign"]),
+  action: z.enum(["accept", "start", "ready_all", "complete", "reassign", "ready", "reprint"]),
   toEmployeeId: z.string().optional(),
 });
 

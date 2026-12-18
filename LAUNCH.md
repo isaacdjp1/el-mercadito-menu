@@ -61,6 +61,12 @@ Demo data is reset to a clean state (6 accounts, 6 tables, menu, no orders, paym
   and items unchanged, no historical order has a type, check constraint present, `place_order` stores the
   type and is still server-only. Production already has an active table named `BAR` (No. 9).
   Backup can be dropped after review: `drop schema backup_20261226 cascade;`
+- [ ] Migration 14 `supabase/migrations/20261227000000_kitchen_printing.sql` (kitchen printing: new
+  `print_devices` and `print_jobs` tables only) — **pending owner approval**. SHA-256
+  `2cfe129492d4ce4c468156b60a62db63c5343f34c8c1fdfe0496b474cc3b2fe2` (6,294 bytes). It creates new tables and
+  touches no existing row; back up `orders`, `station_tickets`, `order_items` first anyway (see
+  KITCHEN-PRINTING.md). The kitchen auto-receipt and READY flow need no migration; until it is applied,
+  Admin → Devices & Printers explains that printing is not set up yet and orders work normally.
 - [ ] Staff devices: each Barista / Kitchen phone → ☰ → sound → "Notifications on this device" (iPhone: from
   the Home Screen app). Delivery to a real phone must be checked on the device itself.
 - [ ] Boss: price modifiers/flavours as wanted in Admin → Menu; grant "Can change prices" only to whom it
@@ -128,6 +134,9 @@ Demo data is reset to a clean state (6 accounts, 6 tables, menu, no orders, paym
 
 - [ ] Keep kitchen and barista tablets plugged in, awake (no auto-lock) and on the board page.
 - [ ] Tap "Turn on order sounds" once after each browser start (browser autoplay rule).
+- [ ] Kitchen printer (after migration 14): Admin → Devices & Printers → Add kitchen printer, then run the
+  pairing command on the Windows PC next to the printer (guide: `/print-agent/README.html`). Send a test
+  print, place one food order and one drinks-only order, and check that only the food prints, once.
 
 ## Known limitations
 

@@ -302,17 +302,18 @@ try {
 
   // ─────────────────────────────────────────────────────────────────────────
   section("8. Kitchen and Barista keep independent workflows");
-  // Order B has a drink and a dish. Kitchen starts cooking; the Barista can no longer cancel it.
+  // Order B has a drink and a dish. Kitchen marks the dish READY; the Barista can no longer cancel it.
   const kt = (await ana("/api/station/kitchen")).data.tickets.find((t) => t.order_id === Bo.orderId);
   ok(kt && kt.prep_minutes === 15, "kitchen ticket shows the order's estimate");
   r = await est(ana, Bo, 25, 15);
   ok(r.status === 200, "Kitchen adjusts the estimate of an order with kitchen items (+10)");
-  await ana(`/api/tickets/${kt.id}`, { json: { action: "accept" } });
-  await ana(`/api/tickets/${kt.id}`, { json: { action: "start" } });
+  // Kitchen tickets arrive already received; the cook's only action is READY.
+  ok(kt.status === "ACCEPTED" && !kt.accepted_by, "kitchen ticket was received automatically");
+  await ana(`/api/tickets/${kt.id}`, { json: { action: "ready" } });
   const bt = (await sofia("/api/station/barista")).data.tickets.find((t) => t.order_id === Bo.orderId);
   ok(bt.status === "NEW" && kt, "Barista ticket of the same order is still NEW: stations are independent");
   r = await sofia(`/api/counter/${Bo.orderId}`, { json: { action: "cancel", reason: "Customer changed mind" } });
-  ok(r.status === 409 && r.data.code === "KITCHEN_STARTED", "Barista can't cancel once the kitchen started cooking (needs the Boss)", r.data);
+  ok(r.status === 409 && r.data.code === "KITCHEN_STARTED", "Barista can't cancel once the kitchen marked the food READY (needs the Boss)", r.data);
 
   // ─────────────────────────────────────────────────────────────────────────
   section("9. Cancel with a reason; history kept; paid orders flagged for the Boss");
@@ -381,12 +382,14 @@ try {
   const G = (await place(T1, [line(drinks[0])])).data;
   r = await sofia(`/api/counter/${G.orderId}`, { json: { action: "accept" } });
   ok(r.data.order.prep_minutes === 25, "new acceptances use the new default");
-  // A station accepting its ticket also accepts the order and starts the estimate.
+  // The kitchen's automatic receipt does NOT accept the order; the kitchen marking it READY moves it on.
   const H = (await place(T1, [line(food[0])])).data;
   const ht = (await ana("/api/station/kitchen")).data.tickets.find((t) => t.order_id === H.orderId);
-  await ana(`/api/tickets/${ht.id}`, { json: { action: "accept" } });
   cv = (await custView(H)).data.order;
-  ok(cv.status === "ACCEPTED" && cv.accepted_at && cv.prep_minutes === 25, "kitchen taking its ticket also accepts the order (estimate starts)", cv);
+  ok(ht.status === "ACCEPTED" && cv.status === "NEW" && !cv.accepted_at, "kitchen received it automatically; the customer's order is not accepted by that", cv);
+  await ana(`/api/tickets/${ht.id}`, { json: { action: "ready" } });
+  cv = (await custView(H)).data.order;
+  ok(cv.status === "READY" && cv.accepted_at && cv.prep_minutes === 25, "kitchen READY moves the order to READY (accepted, estimate set)", cv);
 
   // ─────────────────────────────────────────────────────────────────────────
   section("13. Install / Add to Home Screen (needed for web push on iPhone and iPad)");

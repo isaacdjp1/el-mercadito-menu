@@ -136,15 +136,16 @@ const perf = r.data;
 let tks = (await A(`/api/admin/orders/${perf.orderId}`)).data.tickets;
 const kT = tks.find((t) => t.station === "KITCHEN"), bT = tks.find((t) => t.station === "BARISTA");
 await S(`/api/tickets/${bT.id}`, { json: { action: "accept" } }); // Sofía first → owner
-await L(`/api/tickets/${kT.id}`, { json: { action: "accept" } });
-for (const [who, t] of [[L, kT], [S, bT]]) for (const a of ["start", "ready_all", "complete"]) await who(`/api/tickets/${t.id}`, { json: { action: a } });
+// Kitchen: no Accept — Luis presses READY, then "Picked up".
+for (const a of ["ready", "complete"]) await L(`/api/tickets/${kT.id}`, { json: { action: a } });
+for (const a of ["start", "ready_all", "complete"]) await S(`/api/tickets/${bT.id}`, { json: { action: a } });
 r = await C(`/api/payments/${perf.orderId}`, { json: { action: "confirm", method: "CASH" } });
 const perfPaid = r.data.order;
 ok(r.status === 200 && perfPaid.paid_by === id("carla"), "Carla (Barista) takes the payment");
 const es = (await A(`/api/admin/analytics/employees?from=${today}&to=${today}`)).data;
 const row = (u) => es.employees.find((e) => e.id === id(u));
 ok(row("sofia").sales === perfPaid.subtotal_cents && row("sofia").ticketsAccepted === 1, "sale credited once, to the owner (Sofía)", row("sofia"));
-ok(row("luis").sales === 0 && row("luis").itemsPrepared === 1 && row("luis").ticketsAccepted === 1 && row("luis").ticketsCompleted === 1, "Luis: prepared 1 item and completed 1 ticket — no sales credited", row("luis"));
+ok(row("luis").sales === 0 && row("luis").itemsPrepared === 1 && row("luis").ticketsAccepted === 0 && row("luis").ticketsCompleted === 1, "Luis: prepared 1 item and completed 1 ticket — no sales credited (kitchen tickets are received automatically, so none accepted)", row("luis"));
 ok(row("sofia").itemsPrepared === 2, "Sofía also prepared 2 drinks (activity, separate from sales)");
 ok(row("carla").sales === 0 && row("carla").paymentsConfirmed === 1 && row("carla").amountConfirmed === perfPaid.total_cents, "Carla: 1 payment handled, 0 sales", row("carla"));
 ok(row("mateo").paymentsConfirmed === 1 && row("mateo").sales === 0, "Mateo: 1 payment handled");
@@ -288,7 +289,8 @@ ok(kitchenStream.events.some((e) => ["orders", "station_tickets", "order_items"]
 ok(publicStream.events.length > 0 && !publicStream.events.some((e) => ["station_tickets", "orders", "order_items"].includes(e.table)), "signed-out listeners never hear about orders");
 ok(kitchenStream.events.every((e) => !("data" in e) && !("row" in e)), "pings carry no order data (the board re-fetches with permissions)");
 const after = (await K("/api/station/kitchen")).data.tickets;
-const arrived = after.filter((t) => !before.has(t.id) && t.status === "NEW");
+// Kitchen tickets arrive already received (ACCEPTED, nobody assigned).
+const arrived = after.filter((t) => !before.has(t.id) && t.status === "ACCEPTED" && !t.assigned_employee_id);
 ok(arrived.length === 1 && arrived[0].order_number === live.orderNumber, "exactly one new kitchen ticket appears (one alert)", arrived.map((t) => t.order_number));
 ok(!(await S("/api/station/barista")).data.tickets.some((t) => t.order_number === live.orderNumber), "no barista ticket for a food-only order (no alert at the bar)");
 r = await anon("/api/orders", { json: { tableCode: T1.code, clientRequestId: crypto.randomUUID(), items: [{ productId: P("Cappuccino").id, quantity: 1, optionIds: P("Cappuccino").groups.map((g) => (g.options.find((o) => o.is_default) ?? g.options[0]).id) }] } });

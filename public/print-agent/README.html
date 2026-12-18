@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>El Mercadito — Kitchen Print Agent setup</title>
+<style>
+  body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color: #121211; background: #faf8f3; margin: 0; }
+  main { max-width: 46rem; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
+  h1 { font-size: 2rem; margin: 0 0 .25rem; } h2 { margin-top: 2.2rem; font-size: 1.3rem; }
+  code, pre { font-family: ui-monospace, Consolas, monospace; font-size: .9em; }
+  pre { background: #121211; color: #f5f3ee; padding: .9rem 1rem; border-radius: .6rem; overflow-x: auto; }
+  .note { background: #fff4d6; border-left: 4px solid #e0a400; padding: .7rem 1rem; border-radius: .4rem; }
+  table { border-collapse: collapse; width: 100%; font-size: .95rem; } td, th { border-bottom: 1px solid #e4dfd3; padding: .45rem .4rem; text-align: left; vertical-align: top; }
+  li { margin: .3rem 0; }
+</style>
+</head>
+<body>
+<main>
+<h1>Kitchen Print Agent — setup guide</h1>
+<p>Prints every new <b>kitchen</b> ticket automatically on a receipt printer next to the kitchen. Only food (kitchen) items are printed — never drinks, Barista tickets, payments or receipts. The digital kitchen board keeps working if the printer or the PC is off; tickets that could not print are retried and shown in Admin → Devices &amp; Printers.</p>
+
+<h2>What you need</h2>
+<ul>
+  <li>A Windows 10 or 11 PC that stays on during service (a small mini-PC is fine), connected to the internet.</li>
+  <li>A receipt printer that speaks <b>ESC/POS</b> (most 58 mm and 80 mm thermal printers: Epson TM-T20/T82/T88, Star TSP100/143 in ESC/POS mode, Bixolon SRP, Xprinter, Rongta, Munbyn…), connected by USB or by network cable / Wi-Fi.</li>
+  <li><a href="https://nodejs.org">Node.js LTS</a> (version 18 or newer) installed on the PC.</li>
+</ul>
+<p class="note">A website on its own cannot print silently to a printer — browsers always show a print dialog. That is why a small agent runs on the PC. An iPad or a phone cannot act as the print host.</p>
+
+<h2>1 · Connect the printer</h2>
+<table>
+  <tr><th>Printer</th><th>What to do</th><th>Choose in Admin</th></tr>
+  <tr><td>USB</td><td>Install the manufacturer's Windows driver (or "Generic / Text Only") so it appears in Settings → Printers. Print a Windows test page.</td><td>Windows printer (USB, ESC/POS)</td></tr>
+  <tr><td>Network (Ethernet / Wi-Fi)</td><td>Give the printer a fixed IP address (printer self-test page or your router). No driver needed; port 9100.</td><td>Network printer, with its IP address</td></tr>
+  <tr><td>Not ESC/POS (ordinary office printer)</td><td>Install it in Windows as usual.</td><td>Windows printer, plain text</td></tr>
+</table>
+
+<h2>2 · Add the printer in El Mercadito</h2>
+<ol>
+  <li>Sign in as the Boss → <b>Admin → Devices &amp; Printers</b> → <b>+ Add kitchen printer</b>.</li>
+  <li>A <b>pairing code</b> appears (for example <code>K7QM-3XPA</code>). It works once and expires after 15 minutes — you can always make a new one.</li>
+</ol>
+
+<h2>3 · Install the agent on the PC</h2>
+<ol>
+  <li>Download <a href="el-mercadito-print-agent.mjs" download>el-mercadito-print-agent.mjs</a> and <a href="install-windows.ps1" download>install-windows.ps1</a> into the same folder (e.g. Downloads).</li>
+  <li>Open <b>PowerShell as Administrator</b> in that folder and run, with your code:</li>
+</ol>
+<pre>powershell -ExecutionPolicy Bypass -File .\install-windows.ps1 -Code K7QM-3XPA</pre>
+<p>The installer copies the agent to <code>C:\Program Files\ElMercaditoPrintAgent</code>, pairs it, and adds a Windows scheduled task that starts it with Windows and restarts it if it ever stops. The device token is kept in <code>C:\ProgramData\ElMercaditoPrintAgent</code>, readable by Administrators only.</p>
+
+<h2>4 · Choose the printer and test</h2>
+<ol>
+  <li>Back in <b>Devices &amp; Printers</b> the printer shows <b>Online</b> within a few seconds.</li>
+  <li>Choose the connection, the printer (the list comes from the PC) or its IP address, paper width (58 or 80 mm) and ticket language. <b>Save</b>.</li>
+  <li>Press <b>Test print</b>. If accents print as strange symbols, set Characters to "Plain letters only".</li>
+  <li>Keep <b>Print new kitchen tickets automatically</b> on.</li>
+</ol>
+
+<h2>How it behaves</h2>
+<ul>
+  <li>Each kitchen ticket prints <b>once per printer</b>. Reconnections, page refreshes and restarts never print it twice.</li>
+  <li>Printer off or out of paper: the job waits and is retried (5 s, 10 s, 20 s … up to every 5 minutes). Tickets not printed within 3 hours are marked failed instead of printing late; reprint them from the admin if needed.</li>
+  <li>PC restarted or offline: the agent starts with Windows and picks up the waiting tickets.</li>
+  <li>Reprints (Kitchen board "🖨 Reprint" or Admin) are marked <b>*** REPRINT ***</b> on paper and recorded in the order history.</li>
+  <li>The printed ticket has the order number, table or BAR, For Here / Takeaway, time received, quantities, every choice, extras and notes. No prices, payment or customer contact details.</li>
+</ul>
+
+<h2>Useful commands (PowerShell, in C:\Program Files\ElMercaditoPrintAgent)</h2>
+<pre>node el-mercadito-print-agent.mjs status
+node el-mercadito-print-agent.mjs printers
+node el-mercadito-print-agent.mjs sample --width 80 --printer "POS-80"
+node el-mercadito-print-agent.mjs sample --width 58 --host 192.168.1.50
+node el-mercadito-print-agent.mjs preview --width 58</pre>
+
+<h2>Remove or move to another PC</h2>
+<ul>
+  <li>New PC: <b>New pairing code</b> in the admin, install there. The old PC stops receiving work as soon as the new one pairs.</li>
+  <li>Remove: run <a href="uninstall-windows.ps1" download>uninstall-windows.ps1</a> as Administrator, and press <b>Remove</b> in the admin (this revokes the token immediately).</li>
+</ul>
+
+<h2>Tablets</h2>
+<p>An Android tablet can print with a vendor app or SDK (Epson ePOS, Star WebPRNT) on a network printer, but that is not part of this version: the Windows agent is the supported path. iPad Safari cannot print automatically.</p>
+</main>
+</body>
+</html>

@@ -88,11 +88,13 @@ export async function cancelOrderWithReason(staff: StaffSession, orderId: string
   if (o.status === "CANCELLED") throw new HttpError(409, "This order is already cancelled", "ALREADY_CANCELLED");
   if (o.status === "COMPLETED") throw new HttpError(409, "This order is already completed", "ALREADY_COMPLETED");
   if (staff.role !== "ADMIN") {
-    // Kitchen keeps its own workflow: once the kitchen has started cooking,
-    // cancelling the whole order needs the Boss.
+    // Kitchen keeps its own workflow. Its tickets arrive already received (no
+    // Accept / Start buttons), so the Barista can still cancel until the
+    // kitchen marks the food READY; after that it needs the Boss. The kitchen
+    // board announces the cancellation.
     const kitchen = await d.select("station_tickets", { order_id: o.id, station: "KITCHEN" });
     if (kitchen.some((t) => ["PREPARING", "READY", "COMPLETED"].includes(t.status)))
-      throw new HttpError(409, "The kitchen has already started this order. Ask the Boss to cancel it.", "KITCHEN_STARTED");
+      throw new HttpError(409, "The kitchen has already prepared this order. Ask the Boss to cancel it.", "KITCHEN_STARTED");
   }
   const paid = o.payment_status === "PAID";
   const now = new Date().toISOString();

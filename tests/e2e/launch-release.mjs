@@ -293,11 +293,11 @@ try {
   // ─────────────────────────────────────────────────────────────────────────
   section("6. Customer push: 'preparing' only for the customer's own order");
   const cust = phone("customer");
-  const co = (await place(T2, [{ productId: canuck.id, quantity: 1, optionIds: defaults(canuck) }])).data;
+  // A dish and a drink: the kitchen marking the dish READY while the drink is pending → "being prepared".
+  const co = (await place(T2, [{ productId: canuck.id, quantity: 1, optionIds: defaults(canuck) }, { productId: latte.id, quantity: 1, optionIds: defaults(latte) }])).data;
   await anon(`/api/orders/${co.orderId}/push`, { json: { token: co.token, endpoint: cust.endpoint, keys: { p256dh: cust.p256dh, auth: cust.auth }, lang: "en" } });
   const kt = (await ana("/api/station/kitchen")).data.tickets.find((t) => t.order_number === co.orderNumber);
-  await ana(`/api/tickets/${kt.id}`, { json: { action: "accept" } });
-  await ana(`/api/tickets/${kt.id}`, { json: { action: "start" } });
+  await ana(`/api/tickets/${kt.id}`, { json: { action: "ready" } });
   ok(await waitFor(() => cust.inbox.some((m) => m.event === "preparing" && m.title === `Order #${co.orderNumber} is being prepared`)), "customer gets 'being prepared'", cust.inbox.map((m) => m.title));
   ok(cust.inbox.every((m) => m.order === co.orderNumber), "only messages about their own order", cust.inbox.map((m) => m.order));
 } catch (e) {

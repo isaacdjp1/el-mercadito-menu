@@ -16,10 +16,12 @@ import { localized, pick } from "@/lib/localized";
 import { RecentOrders } from "@/components/recent-orders";
 import { asPayable, CancelOrderDialog, CounterView, PayBadge, PrepControl, type CounterData } from "@/components/order-controls";
 import { ConfirmPayment } from "@/components/cashier";
+import { KitchenBoard, type KitchenPrinter } from "@/components/kitchen-board";
 
 interface BoardData {
   tickets: TicketView[];
   employees: { id: string; full_name: string; role: string; active: boolean }[];
+  printers?: KitchenPrinter[];
 }
 type Filter = "all" | "mine" | "open";
 
@@ -39,6 +41,7 @@ export function StationBoard({
   const [data, setData] = useState<BoardData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [okToast, setOkToast] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [showDone, setShowDone] = useState(false);
@@ -87,10 +90,14 @@ export function StationBoard({
   const names = useMemo(() => Object.fromEntries((data?.employees ?? []).map((e) => [e.id, e.full_name])), [data]);
   const colleagues = (data?.employees ?? []).filter((e) => e.active && (e.role === station || e.role === "ADMIN"));
 
-  const act = async (key: string, url: string, json: unknown) => {
+  const act = async (key: string, url: string, json: unknown, ok?: string) => {
     setBusy(key);
     try {
       await api(url, { method: "POST", json });
+      if (ok) {
+        setOkToast(ok);
+        setTimeout(() => setOkToast(null), 3500);
+      }
       await load();
     } catch (e) {
       setToast((e as Error).message);
@@ -103,7 +110,7 @@ export function StationBoard({
   // The employee's own changes are never announced back to them.
   const ticketAct = (t: TicketView, action: string, toEmployeeId?: string) => {
     markOwn(t.id);
-    return act(`${t.id}:${action}`, `/api/tickets/${t.id}`, { action, toEmployeeId });
+    return act(`${t.id}:${action}`, `/api/tickets/${t.id}`, { action, toEmployeeId }, action === "reprint" ? L.kitchen.reprinted : undefined);
   };
   const itemAct = (i: OrderItem, action: string) => {
     if (i.ticket_id) markOwn(i.ticket_id);
@@ -139,7 +146,7 @@ export function StationBoard({
             })()}
             <span className={`flex shrink-0 items-center gap-1.5 text-xs ${live ? "text-leaf-br" : "text-amber-300"}`} title={live ? B.live : B.reconnecting}>
               <span className={`size-2 rounded-full ${live ? "bg-leaf-br" : "bg-amber-300"}`} />
-              <span className="hidden min-[400px]:inline">{live ? B.live : B.reconnecting}</span>
+              <span className="hidden min-[440px]:inline">{live ? B.live : B.reconnecting}</span>
             </span>
             <div className="ml-auto flex shrink-0 items-center gap-2 lg:hidden">
               <SoundControl soundUrl={alerts.soundUrl} blocked={alerts.blocked} mySound={alerts.mySound} onSaved={alerts.applyMySound} compact />
@@ -172,7 +179,7 @@ export function StationBoard({
                 ))}
               </div>
             )}
-            <div className={`flex shrink-0 rounded-full bg-snow/10 p-1 text-sm ${isBar && view !== "tickets" ? "hidden lg:invisible lg:flex" : ""}`}>
+            <div className={`flex shrink-0 rounded-full bg-snow/10 p-1 text-sm ${!isBar ? "hidden" : view !== "tickets" ? "hidden lg:invisible lg:flex" : ""}`}>
               {(
                 [
                   ["all", B.all],
@@ -245,6 +252,19 @@ export function StationBoard({
         <RecentOrders staff={staff} realtime={realtime} toast={showToast} />
       ) : isBar && view === "orders" ? (
         <CounterView data={counter} staff={staff} reload={load} toast={showToast} />
+      ) : !isBar ? (
+        <KitchenBoard
+          tickets={data?.tickets ?? []}
+          printers={data?.printers ?? []}
+          names={names}
+          now={now}
+          fresh={fresh}
+          busy={busy}
+          onTicket={(t, action) => ticketAct(t, action)}
+          L={L}
+          lang={lang}
+          soundUrl={alerts.soundUrl}
+        />
       ) : (
       <>
       <main className="grid gap-5 p-3 sm:p-5 lg:grid-cols-3">
@@ -322,6 +342,11 @@ export function StationBoard({
       )}
 
       <AlertToasts toasts={alerts.toasts} dismiss={alerts.dismiss} />
+      {okToast && (
+        <div role="status" className="animate-sheet fixed inset-x-0 bottom-6 z-50 mx-auto w-fit max-w-[90vw] rounded-2xl bg-st-ready px-5 py-3 text-sm font-semibold text-white shadow-2xl">
+          {okToast}
+        </div>
+      )}
       {toast && (
         <div className="animate-sheet fixed inset-x-0 bottom-6 z-50 mx-auto w-fit max-w-[90vw] rounded-2xl bg-st-cancel px-5 py-3 text-sm font-semibold text-white shadow-2xl">
           {toast}

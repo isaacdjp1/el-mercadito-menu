@@ -20,16 +20,17 @@ ok(o1.orderId === o2.orderId, "double-submit returns one order (idempotent)");
 const kt = (await K("/api/station/KITCHEN")).data.tickets.find((t) => t.order_id === o1.orderId);
 const bt = (await S("/api/station/BARISTA")).data.tickets.find((t) => t.order_id === o1.orderId);
 ok(kt && bt, "split into kitchen + barista tickets");
-const [a1, a2] = await Promise.all([K(`/api/tickets/${kt.id}`, { method: "POST", json: { action: "accept" } }), L(`/api/tickets/${kt.id}`, { method: "POST", json: { action: "accept" } })]);
-ok([a1.status, a2.status].sort().join() === "200,409", "concurrent accept: one wins, one blocked", [a1.status, a2.status]);
-const owner = a1.status === 200 ? K : L;
-// luis has can_reassign; use sofia-on-kitchen check instead
-ok((await S(`/api/tickets/${kt.id}`, { method: "POST", json: { action: "start" } })).status >= 400, "barista blocked from kitchen ticket");
-ok((await owner(`/api/tickets/${kt.id}`, { method: "POST", json: { action: "complete" } })).status === 409, "cannot complete before ready");
-await owner(`/api/tickets/${kt.id}`, { method: "POST", json: { action: "start" } });
-await owner(`/api/tickets/${kt.id}`, { method: "POST", json: { action: "ready_all" } });
+// Kitchen: received automatically (no Accept), nobody assigned, the customer's order not accepted by it.
+ok(kt.status === "ACCEPTED" && !kt.assigned_employee_id && !kt.accepted_by, "kitchen ticket arrives already received (no Accept needed)", kt);
+ok((await A(`/api/admin/orders/${o1.orderId}`)).data.order.status === "NEW", "auto-receipt does not accept the customer's order");
+ok((await K(`/api/tickets/${kt.id}`, { method: "POST", json: { action: "accept" } })).status === 409, "there is nothing to accept on a kitchen ticket");
+ok((await S(`/api/tickets/${kt.id}`, { method: "POST", json: { action: "ready" } })).status >= 400, "barista blocked from kitchen ticket");
+ok((await K(`/api/tickets/${kt.id}`, { method: "POST", json: { action: "complete" } })).status === 409, "cannot pick up before ready");
+const owner = K;
 await S(`/api/tickets/${bt.id}`, { method: "POST", json: { action: "accept" } });
 await S(`/api/tickets/${bt.id}`, { method: "POST", json: { action: "start" } });
+const [r1, r2] = await Promise.all([K(`/api/tickets/${kt.id}`, { method: "POST", json: { action: "ready" } }), L(`/api/tickets/${kt.id}`, { method: "POST", json: { action: "ready" } })]);
+ok([r1.status, r2.status].sort().join() === "200,409", "two cooks press READY at once: one wins, no double completion", [r1.status, r2.status]);
 let ord = (await A(`/api/admin/orders/${o1.orderId}`)).data.order;
 ok(ord.status === "PREPARING", "master stays PREPARING until all stations ready", ord.status);
 await S(`/api/tickets/${bt.id}`, { method: "POST", json: { action: "ready_all" } });
@@ -42,6 +43,6 @@ ok(ord.status === "COMPLETED" && ord.payment_status === "PENDING", "COMPLETED; p
 const c = await (await fetch(`${B}/api/orders/${o1.orderId}?token=${o1.token}`)).json();
 ok(c.order.status === "COMPLETED" && c.order.payment_status === "PENDING" && c.order.payment_method_selected === null, "customer page reflects status; unpaid until the counter");
 // Ownership: the first person to accept owns the order; the barista accepting later does not take it over.
-ok(ord.handled_by && ord.handled_by !== (await A(`/api/admin/orders/${o1.orderId}`)).data.tickets.find((t) => t.station === "BARISTA").accepted_by, "owner = first acceptor (kitchen), not the later barista", ord);
+ok(ord.handled_by && ord.handled_by === (await A(`/api/admin/orders/${o1.orderId}`)).data.tickets.find((t) => t.station === "BARISTA").accepted_by, "owner = first to act (barista accepted before the kitchen was ready), set once", ord);
 console.log(f ? `${f} failed` : "all regression checks passed");
 process.exit(f ? 1 : 0);

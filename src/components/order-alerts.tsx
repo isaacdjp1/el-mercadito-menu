@@ -183,7 +183,7 @@ export function SoundControl({
         >
           {compact ? (
             <>
-              🔔<span className="hidden min-[400px]:inline"> {N.enableShort.replace(/^🔔\s*/, "")}</span>
+              🔔<span className="hidden min-[440px]:inline"> {N.enableShort.replace(/^🔔\s*/, "")}</span>
             </>
           ) : (
             N.enable

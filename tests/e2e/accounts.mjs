@@ -181,7 +181,7 @@ ok(!JSON.stringify(det).match(/password_hash|token_hash|session_version/), "deta
 ok((await K(`/api/admin/employees/${valId}`)).status === 403, "staff cannot read the audit log (403)");
 ok((await call(P2.cookie, `/api/admin/employees/${pedroId}`)).status !== 200, "staff cannot read their own audit via the admin API");
 
-section("10. Sales attribution: owner = first person to accept a station ticket");
+section("10. Sales attribution: owner = first person to act on the order (Barista accept or Kitchen READY)");
 const tables = (await A("/api/admin/tables")).data.tables;
 const T1 = tables[0], T2 = tables[1], T3 = tables[2];
 const menu = (await anon(`/api/menu?table=${T1.code}`)).data.menu;
@@ -193,18 +193,21 @@ const place = async (code, items) => (await anon("/api/orders", { json: { tableC
 const ticketsOf = async (orderId) => (await A(`/api/admin/orders/${orderId}`)).data.tickets;
 const act = (who, t, action) => who(`/api/tickets/${t.id}`, { json: { action } });
 
-// Order 1: Ana (kitchen) accepts first, Sofía (barista) second → owner Ana. Carla confirms cash.
+// Order 1: Ana (kitchen) marks it READY first, Sofía (barista) accepts second → owner Ana. Carla confirms cash.
+// (Kitchen tickets are received automatically: that alone sets no owner.)
 const o1 = await place(T1.code, [latteItem, canItem]);
 let tk = await ticketsOf(o1.orderId);
 const k1 = tk.find((t) => t.station === "KITCHEN"), b1 = tk.find((t) => t.station === "BARISTA");
-await act(K, k1, "accept");
+ok(!(await A(`/api/admin/orders/${o1.orderId}`)).data.order.handled_by, "automatic kitchen receipt sets no owner");
+await act(K, k1, "ready");
 let od = (await A(`/api/admin/orders/${o1.orderId}`)).data;
-ok(od.order.handled_by === ana.id && od.order.handled_at, "first acceptance (Ana) sets orders.handled_by");
+ok(od.order.handled_by === ana.id && od.order.handled_at, "first action (Ana, READY) sets orders.handled_by");
 await act(S, b1, "accept");
 od = (await A(`/api/admin/orders/${o1.orderId}`)).data;
 ok(od.order.handled_by === ana.id, "Sofía accepting the barista ticket does not change the owner");
 ok(od.activity.filter((a) => a.action === "ORDER_OWNER_SET").length === 1, "owner assignment logged exactly once");
-for (const [who, t] of [[K, k1], [S, b1]]) { await act(who, t, "start"); await act(who, t, "ready_all"); await act(who, t, "complete"); }
+await act(K, k1, "complete");
+await act(S, b1, "start"); await act(S, b1, "ready_all"); await act(S, b1, "complete");
 r = await C(`/api/payments/${o1.orderId}`, { json: { action: "confirm", method: "CASH" } });
 ok(r.status === 200 && r.data.order.paid_by === carla.id, "Carla (Barista) confirms the cash payment", r.data);
 const o1Order = r.data.order;
@@ -213,7 +216,7 @@ const o1Order = r.data.order;
 const o2 = await place(T2.code, [canItem, latteItem]);
 tk = await ticketsOf(o2.orderId);
 await act(S, tk.find((t) => t.station === "BARISTA"), "accept");
-await act(L, tk.find((t) => t.station === "KITCHEN"), "accept");
+await act(L, tk.find((t) => t.station === "KITCHEN"), "ready");
 od = (await A(`/api/admin/orders/${o2.orderId}`)).data;
 ok(od.order.handled_by === sofia.id, "owner = whichever station accepted first (Sofía), not the kitchen");
 r = await A(`/api/payments/${o2.orderId}`, { json: { action: "confirm", method: "CARD", tipCents: 200 } });
@@ -225,9 +228,9 @@ const o3 = await place(T3.code, [latteItem]);
 r = await C(`/api/payments/${o3.orderId}`, { json: { action: "confirm", method: "CARD" } });
 const o3Order = r.data.order;
 ok(r.status === 200 && o3Order.handled_by === null, "an order nobody accepted stays unattributed");
-// Order 4: pending, accepted by Ana, unpaid → counts as handled, not as sales.
+// Order 4: Ana marked it ready, unpaid → counts as handled, not as sales.
 const o4 = await place(T3.code, [canItem]);
-await act(K, (await ticketsOf(o4.orderId))[0], "accept");
+await act(K, (await ticketsOf(o4.orderId))[0], "ready");
 
 section("11. Employee sales reports (no double counting)");
 const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto" }).format(new Date());
@@ -239,7 +242,7 @@ ok(row(ana.id).sales === o1Order.subtotal_cents && row(ana.id).collected === o1O
 ok(row(ana.id).ordersHandled === 2 && row(ana.id).completed === 1 && row(ana.id).paidOrders === 1, "Ana: 2 handled, 1 completed, 1 paid", row(ana.id));
 ok(row(sofia.id).sales === o2Order.subtotal_cents && row(sofia.id).ordersHandled === 1, "Sofía's sales = order 2 only (accepting order 1's barista ticket adds nothing)");
 ok(row(carla.id).sales === 0 && row(carla.id).paymentsConfirmed === 2 && row(carla.id).amountConfirmed === o1Order.total_cents + o3Order.total_cents, "Carla: 0 sales, 2 payments confirmed (reported separately)", row(carla.id));
-ok(row(sofia.id).itemsPrepared === 1 && row(ana.id).itemsPrepared === 1 && row(ana.id).ticketsCompleted === 1, "preparation activity reported separately", [row(ana.id), row(sofia.id)]);
+ok(row(sofia.id).itemsPrepared === 1 && row(ana.id).itemsPrepared === 2 && row(ana.id).ticketsCompleted === 1 && row(ana.id).ticketsAccepted === 0, "preparation activity reported separately (Ana readied orders 1 and 4; kitchen accepts nothing by hand)", [row(ana.id), row(sofia.id)]);
 ok(es.unattributed.sales === o3Order.subtotal_cents && es.unattributed.paidOrders === 1, "unpaid-by-nobody order shown as unattributed");
 const ownedSum = es.employees.reduce((s, e) => s + e.sales, 0) + es.unattributed.sales;
 ok(ownedSum === es.totals.sales && es.reconciles, `Σ employees + unattributed = total sales (${es.totals.sales}¢), no double counting`);

@@ -2,7 +2,8 @@
  * Decides which station notifications to raise after each board refresh.
  * Pure (no browser APIs) so it is unit-tested in tests/unit/notify.mjs.
  *
- * - "new": a ticket in NEW status that this device has never announced.
+ * - "new": a ticket in NEW status (or a kitchen ticket received automatically:
+ *   ACCEPTED with nobody assigned) that this device has never announced.
  *   Rings once per ticket, ever (the seen map is persisted per device and
  *   station), so reloads, reconnects, polling and several realtime events for
  *   the same order never ring twice.
@@ -73,7 +74,8 @@ export function diffTickets(opts: {
     next[t.id] = entry;
     if (baseline) continue;
     if (!before) {
-      if (t.status === "NEW") events.push({ kind: "new", ticketId: t.id, orderNumber: t.order_number });
+      // Kitchen tickets arrive already received (ACCEPTED, nobody assigned): still new to the cook.
+      if (t.status === "NEW" || (t.status === "ACCEPTED" && !t.assigned_employee_id)) events.push({ kind: "new", ticketId: t.id, orderNumber: t.order_number });
       continue;
     }
     if (own.has(t.id)) continue;

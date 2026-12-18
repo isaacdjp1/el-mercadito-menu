@@ -99,6 +99,7 @@ from the secret key) and `PUBLIC_BASE_URL` defaults to the site's own address.
    | 11 | `20261224000000_daily_numbers_settlements_staff_push.sql` | Launch release, additive only. **Daily order numbers**: `orders.business_date` (America/Toronto, backfilled from `created_at`), numbers unique per business day (`orders_business_date_number_key`; the old global unique is dropped, every existing number kept), server-only `daily_order_counters` (seeded from existing days), `place_order` v4 takes the next number with a row lock, starting at #101 each day. **Table settlements**: server-only `payment_settlements` (idempotent by `client_request_id`) and `payments.settlement_id`; `settle_orders()` locks the selected unpaid orders, refuses the whole settlement if any is no longer unpaid, rounds cash once to 5¢ (on the highest-numbered order), card exact, and writes one `confirm_payment` row per order. **Staff push**: server-only `staff_push_subscriptions` (one device = one employee, per station). `modifier_options.archived_at` (archive / reactivate), `employees.can_edit_prices` (default off). **Coffee options** (once, only if the menu exists): Regular Milk added free as the default, 3.25% / Oat / Almond / Soy set to +$0.50; optional "Coffee flavour" group (7 flavours, $0.00) linked to Latte, Cappuccino, Flat White, Mocha, Macchiato, Cortado; drink option order Temperature → Flavour → Milk → Coffee. Spanish wording fixes applied only while the text is still the original. Orders, payments and history untouched. |
    | 12 | `20261225000000_cash_tax_option.sql` | **Optional HST on cash**, additive only. `orders.tax_waived_cents / tax_waived_by / tax_waived_reason`; `payments.tax_applied` (default true — every existing payment stays "taxed"), `tax_waived_cents`, `tax_waived_by`, `tax_waived_reason`, with a check that a waiver only exists on a cash row with no tax, an employee and a reason. New `confirm_payment_v2()` (server only) locks the order, recomputes tax and cash rounding from the order row and rejects any other total, refuses no-tax on card, without a reason, or when the order has no tax, and writes a `TAX_REMOVED` activity row. The old `confirm_payment()` is kept for table settlements and the previous deployment. Existing orders and payments are not modified. |
    | 13 | `20261226000000_bar_order_type.sql` | **Order type for the BAR QR**, additive only. Adds `orders.order_type` (`'DINE_IN'` / `'TAKEAWAY'` or NULL, with a check) and re-creates `place_order()` to store it, otherwise identical to migration 11. Only BAR orders carry a type; regular table orders and all historical orders stay NULL. Needed because no existing column could hold it. The app ignores the column until it exists, so the code can be deployed before or after it. |
+   | 14 | `20261227000000_kitchen_printing.sql` | **Kitchen printing**, additive only (new tables, nothing existing changed). `print_devices` (paired Kitchen Print Agents: KITCHEN only, printer settings, SHA-256 hash of the device token and of the short-lived pairing code, heartbeat) and `print_jobs` (persistent print queue with a unique idempotency key per ticket and printer, status, attempts, backoff, claim expiry). A trigger refuses any job that is not for a KITCHEN ticket of the same order, not for a KITCHEN device, or whose payload contains a non-kitchen item. Both tables server-only (RLS on, no browser privileges). The kitchen auto-acceptance needs no schema change; the app works before this is applied (only printing needs it). |
 
    Postgres can't remove an enum value, so `CASHIER` stays in the `staff_role` type for history, but its
    `roles` row is deleted (the foreign key blocks it) and a check constraint forbids it.
@@ -351,7 +352,19 @@ extras are snapshotted on the order item; standalone extras become their own ord
 extra's station.
 
 ### Station workflow (Kitchen and Barista)
-Ticket: **NEW → ACCEPTED → PREPARING → READY → COMPLETED** (or CANCELLED by an admin).
+**Kitchen: hands-free.** Its ticket is **received automatically** the moment the order is placed (status
+ACCEPTED, nobody assigned, recorded as `TICKET_AUTO_RECEIVED`), appears on the kitchen screen with the
+sound and a NEW highlight, and goes to the kitchen printer. The cook's only action is **✓ READY** (any
+kitchen employee; a conditional update, so two cooks tapping together can't complete it twice). READY
+records the employee and time on the ticket and its items, updates the customer's tracking and moves the
+ticket to the "Ready · waiting for pickup" rail, where **Picked up** is optional. The automatic receipt
+does **not** accept, pay or ready the customer's order: until the counter accepts it or the kitchen marks it
+ready, the order and its kitchen ticket still show as *received* to the customer. The Barista can still
+cancel an order until the kitchen marks its food READY (then it needs the Boss); the kitchen screen
+announces the cancellation. A kitchen ticket still waiting as NEW from the last 12 h (e.g. placed before
+this version) is received when the kitchen board loads; older tickets are never touched.
+
+**Barista: unchanged.** Ticket: **NEW → ACCEPTED → PREPARING → READY → COMPLETED** (or CANCELLED).
 
 - **Accept**: a conditional update (`WHERE status='NEW' AND assigned_employee_id IS NULL`), so exactly one
   employee wins a race. That employee becomes the ticket's assignee.
@@ -365,14 +378,44 @@ Ticket: **NEW → ACCEPTED → PREPARING → READY → COMPLETED** (or CANCELLED
   becomes READY only when every station is ready, and COMPLETED only when every station item is completed.
 - Every transition writes `order_activity` (employee, from → to, timestamp). Admin → Orders → an order
   shows this full preparation history.
-- Boards update live and show elapsed time (amber after 8 min, red after 15). Kitchen tickets list each
-  choice on its own labelled line (**Meat: Bacon · Eggs: Over Easy · Bread: White Bread**) in the
-  employee's language; customer notes are shown as the customer wrote them.
+- Boards update live and show elapsed time (amber after 8 min, red after 15). The kitchen screen shows,
+  without opening anything: a large order number, table or BAR with For Here / Takeaway, time received and
+  minutes elapsed, quantities and product names in large type, each choice on its own labelled line
+  (**Eggs: Over Easy · Bread: White Bread**) in the employee's language, extras, item notes and the order's
+  notes / allergies as the customer wrote them, and one large READY button. Oldest first, several
+  columns on landscape tablets (3 at 1280 px), one column on phones; no prices or payment status.
 - New orders play a sound and show a notification (see *Notifications*). **Clock In / Clock Out** sits in
   every staff header (see *Time clock*).
-- Tickets show **Unpaid** until a Barista or the Boss confirms, then **Paid · Cash** or **Paid · Card**.
-  Baristas reach the counter from their board ("$ Counter").
+- Barista tickets show **Unpaid** until a Barista or the Boss confirms, then **Paid · Cash** or **Paid ·
+  Card**. Baristas reach the counter from their board ("$ Counter"). The kitchen sees no payment details.
 - Kitchen and barista staff never see financial reports or price editors.
+
+### Automatic kitchen printing (Kitchen Print Agent)
+A website cannot print silently to a printer, so a small agent runs on a **Windows PC** next to the kitchen
+printer: `public/print-agent/el-mercadito-print-agent.mjs` (Node.js 18+, no dependencies), installed with
+`install-windows.ps1` as a Windows scheduled task that starts with Windows and restarts if it stops. Setup
+guide: `/print-agent/README.html` (linked from **Admin → Devices & Printers**).
+
+- **Pairing**: the Boss adds a kitchen printer and gets a one-time code (8 characters, expires in 15 min,
+  stored as a hash). The agent trades it for a random device token (only its SHA-256 hash is stored; the
+  token stays in `C:\ProgramData\ElMercaditoPrintAgent`, Administrators only). No admin password or
+  Supabase key is ever on the PC. **Remove** revokes the token at once.
+- **Flow**: placing an order queues one job per kitchen ticket per active printer with automatic printing
+  on (idempotency key `ticket + printer`). The agent polls `POST /api/print-agent/poll` every 4 s
+  (HTTPS, works behind any router), claims due jobs, prints, and reports `printed` / `failed`.
+- **Kitchen only**, enforced by the server and by a database trigger: KITCHEN tickets, KITCHEN items,
+  KITCHEN devices. Drinks, Barista tickets, prices, payments and contact details are never sent.
+- **Reliability**: failures retry with backoff (5 s … 5 min, 10 tries, then *failed*); a claim not reported
+  within 90 s returns to the queue (crash, restart, network); the agent's local journal of printed job ids
+  prevents a second copy after a crash between printing and reporting; jobs not printed within 3 h are
+  marked failed instead of printing late; open kitchen tickets that missed a job are re-queued. The order
+  and the kitchen board never wait for the printer.
+- **Printers**: ESC/POS thermal printers by USB (Windows spooler, RAW) or network (TCP 9100), 58 or
+  80 mm, PC850 accents or plain ASCII; non-ESC/POS Windows printers in plain-text mode.
+- **Admin → Devices & Printers**: online/offline (heartbeat within 45 s), printer chosen from the PC's
+  list or IP address, paper width, ticket language, automatic printing on/off, test print, pending and
+  failed jobs, retry / cancel, reprint. Reprints (also from the kitchen screen) say *** REPRINT *** on
+  paper and are recorded in the order history; printer changes go to the staff audit log.
 
 ### Language per employee
 Each employee has `preferred_language` (`en` / `es`). Staff screens load in that language; the EN/ES switch
@@ -625,7 +668,10 @@ or `public/uploads` in demo mode). The menu shows them full-width.
 | `node tests/visual/alert-sounds.mjs` | Local demo server only. In headless Chrome with iPhone's rule (an `<audio>` element may start only inside a tap), places Barista and Kitchen orders and checks **which file actually played**: each employee's own MP3, through Web Audio, at their volume; nothing when muted; the default chime (with the reason) when the file is missing or not audio, or when no sound is set; and the "Last order alert" line in the panel. Same requirements as the sweep below. |
 | `node tests/visual/bar-order-type.mjs` | Local demo server only (adds a table named BAR there). Server rules (BAR requires For Here / Takeaway, regular tables ignore it), the question in English and Spanish, cart and tracking labels, two independent BAR orders, no question on a regular table, Barista board and Admin labels, no offer popup behind the question, and the tracking-page wake lock (held while preparing, released at Ready, re-requested on return). |
 | `node tests/visual/responsive-sweep.mjs` | Against a **local demo** server only (`BASE=http://localhost:3000`, `LANG_SWEEP=es` for Spanish). Opens 31 customer and staff screens (menu, product sheet with every option group, offer popup and sheet, cart, order tracking, admin pages, boards, payment dialog) in headless Chrome at 14 sizes from 320×568 to 1920×1080 plus phone landscape, and reports page overflow, off-screen elements, clipped or spilling text, overlapping text, dialogs outside the viewport, and JS errors; saves a screenshot of each. Needs Google Chrome and `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i --no-save playwright-core`. See `RESPONSIVE-AUDIT.md`. |
-| `npm run test:db` | Applies all thirteen migrations to an in-memory Postgres (PGlite) over legacy data and checks constraints, the `handled_by` backfill, the Cashier → Barista conversion (payment history kept), languages, time-clock constraints, the breakfast modifiers and links, the sound bucket, migration 6 (Protein/Side/Coffee/milks, promotion constraints, `place_order` v3 snapshot, promotions RLS, flyer bucket, Realtime, history untouched), migration 7 (read-only browser roles, server full access, RLS on every table, a fresh project with no default grants), migration 8 (setup closed on installs with a Boss, open on an empty one, `initial_setup` private and single-row, hash-only, primary slots 1–2 unique, ADMIN-only, can't be deactivated or demoted), migration 9 (new order columns and their limits, backfills only fill empty values, push tables private to the server, default estimate), migration 10 (personal sound limits, one row per employee, Barista and Kitchen independent, private bucket, no browser access, cascade, restaurant settings untouched), migration 11 (Toronto business date backfill, counters seeded, #101 per day with no repeats, retried orders get no second number, settlement allocation / cash rounding once / card exact / idempotent retry / atomic refusal when an order is already paid / unselected orders untouched, staff push constraints, Regular Milk + $0.50 milks, optional flavour group, all server-only), migration 13 (order_type check, historical orders untouched and NULL, TAKEAWAY / DINE_IN stored, two BAR orders stay independent, regular tables NULL, place_order still server-only), idempotency, RLS for every new table, and a fresh database. One-time setup: `npm i --no-save @electric-sql/pglite`. Never touches a real database. |
+| `node tests/e2e/kitchen-printing.mjs` | With `npm run dev` (part of `test:e2e`). Kitchen auto-receipt (order not accepted by it, Barista ticket still NEW, customer still sees received), simultaneous and retried orders (one ticket each), READY only (two cooks at once: one wins; Barista blocked; food-only → customer READY), Boss-only printer API, then pairs the **real agent** with a fake network ESC/POS printer: one print per ticket with every modifier and no drinks/prices, drinks-only orders never print, printer offline → retried → printed once, agent restart, crash recovery from the journal, reprint marked, test print, auto-print off, cancel / retry, removal revokes the token. |
+| `node tests/unit/print-format.mjs` | Ticket layout (part of `test:unit`): 58 / 80 mm widths, order number, table / BAR, For Here / Takeaway, quantities, choices, extras, notes, reprint marking, Spanish, PC850 accents, ASCII mode, cut command, Barista items and payment details never printed. |
+| `node tests/visual/kitchen-board.mjs` | Local demo server only. In Chrome: the one-time sound step, orders appearing with no tap, NEW highlight, the sound playing, every detail on the card, no drinks or payments, font and button sizes, READY moving the ticket, several orders at once, refresh, BAR + Takeaway, no sideways scroll from 320 to 1920 px (portrait and landscape), Spanish, and Admin → Devices & Printers. |
+| `npm run test:db` | Applies all fourteen migrations to an in-memory Postgres (PGlite) over legacy data and checks constraints, the `handled_by` backfill, the Cashier → Barista conversion (payment history kept), languages, time-clock constraints, the breakfast modifiers and links, the sound bucket, migration 6 (Protein/Side/Coffee/milks, promotion constraints, `place_order` v3 snapshot, promotions RLS, flyer bucket, Realtime, history untouched), migration 7 (read-only browser roles, server full access, RLS on every table, a fresh project with no default grants), migration 8 (setup closed on installs with a Boss, open on an empty one, `initial_setup` private and single-row, hash-only, primary slots 1–2 unique, ADMIN-only, can't be deactivated or demoted), migration 9 (new order columns and their limits, backfills only fill empty values, push tables private to the server, default estimate), migration 10 (personal sound limits, one row per employee, Barista and Kitchen independent, private bucket, no browser access, cascade, restaurant settings untouched), migration 11 (Toronto business date backfill, counters seeded, #101 per day with no repeats, retried orders get no second number, settlement allocation / cash rounding once / card exact / idempotent retry / atomic refusal when an order is already paid / unselected orders untouched, staff push constraints, Regular Milk + $0.50 milks, optional flavour group, all server-only), migration 13 (order_type check, historical orders untouched and NULL, TAKEAWAY / DINE_IN stored, two BAR orders stay independent, regular tables NULL, place_order still server-only), migration 14 (orders, tickets, items and payments unchanged; KITCHEN-only devices; one job per ticket and printer; Barista tickets, mixed payloads and mismatched orders refused by the database; server-only tables), idempotency, RLS for every new table, and a fresh database. One-time setup: `npm i --no-save @electric-sql/pglite`. Never touches a real database. |
 
 ## Scripts
 
