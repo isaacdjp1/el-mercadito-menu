@@ -227,6 +227,36 @@ ok((await anon("/api/print-agent/poll", { json: {}, headers: { authorization: `B
 const o12 = await place([food(1, null)]);
 ok((await kitchenTicket(o12.orderId))?.status === "ACCEPTED", "orders keep flowing to the kitchen board with no printer at all");
 
+section("12. Accidental READY: only the Boss can undo it");
+const o13 = await place([food(1, null)]);
+const k13 = await kitchenTicket(o13.orderId);
+ok((await A(`/api/payments/${o13.orderId}`, { json: { action: "confirm", method: "CARD" } })).status === 200, "(order paid by card first)");
+const paid13 = (await orderOf(o13.orderId)).order;
+ok((await A(`/api/tickets/${k13.id}`, { json: { action: "reopen", reason: "too early" } })).status === 409, "nothing to undo before READY (even for the Boss)");
+ok((await K(`/api/tickets/${k13.id}`, { json: { action: "ready" } })).status === 200 && (await orderOf(o13.orderId)).order.status === "READY", "cook marks it READY by mistake → customer's order READY");
+let r13 = await K(`/api/tickets/${k13.id}`, { json: { action: "reopen", reason: "my mistake" } });
+ok(r13.status === 403 && r13.data.code === "BOSS_ONLY", "the cook cannot undo READY", r13);
+ok((await L(`/api/tickets/${k13.id}`, { json: { action: "reopen", reason: "mistake" } })).status === 403, "no other kitchen employee can either");
+ok((await S(`/api/tickets/${k13.id}`, { json: { action: "reopen", reason: "mistake" } })).status === 403, "the Barista cannot");
+r13 = await A(`/api/tickets/${k13.id}`, { json: { action: "reopen" } });
+ok(r13.status === 400 && r13.data.code === "REASON_REQUIRED", "the Boss must give a reason", r13);
+const [u1, u2] = await Promise.all([1, 2].map(() => A(`/api/tickets/${k13.id}`, { json: { action: "reopen", reason: "Marked ready before plating" } })));
+ok([u1.status, u2.status].sort().join() === "200,409", "Boss undoes it once (a double tap reopens only once)", [u1.status, u2.status]);
+const k13b = await kitchenTicket(o13.orderId);
+ok(k13b.status === "ACCEPTED" && !k13b.ready_at && !k13b.assigned_employee_id && k13b.items.every((i) => i.status === "ACCEPTED" && !i.ready_by), "the ticket is back in the kitchen queue, items back to received", k13b);
+const od13 = await orderOf(o13.orderId);
+ok(od13.order.status === "ACCEPTED" && !od13.order.ready_at, "the customer's order steps back from Ready", od13.order.status);
+ok(od13.order.payment_status === "PAID" && od13.order.paid_amount_cents === paid13.paid_amount_cents && od13.order.total_cents === paid13.total_cents && od13.order.paid_method === "CARD", "payment, total and method untouched");
+ok(od13.activity.some((a) => a.action === "TICKET_REOPENED" && a.details === "Marked ready before plating"), "recorded in the order history with the reason");
+ok((await K(`/api/tickets/${k13.id}`, { json: { action: "ready" } })).status === 200 && (await orderOf(o13.orderId)).order.status === "READY", "the cook marks it READY again normally");
+ok((await K(`/api/tickets/${k13.id}`, { json: { action: "complete" } })).status === 200, "…and Picked up");
+r13 = await A(`/api/tickets/${k13.id}`, { json: { action: "reopen", reason: "Picked up the wrong plate" } });
+ok(r13.status === 200 && (await kitchenTicket(o13.orderId)).status === "ACCEPTED", "the Boss can also undo a Picked up ticket", r13);
+const bt13 = (await orderOf(o1.orderId)).tickets.find((t) => t.station === "BARISTA");
+ok((await A(`/api/tickets/${bt13.id}`, { json: { action: "reopen", reason: "test" } })).status >= 400, "Barista tickets cannot be reopened this way");
+const jobs13 = (await A("/api/admin/printers")).data.jobs.filter((j) => j.ticket_id === k13.id);
+ok(jobs13.length === 0, "undoing READY prints nothing (no printer here) and never queues a duplicate");
+
 await stopAgent();
 await stopPrinter();
 fs.rmSync(dir, { recursive: true, force: true });

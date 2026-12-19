@@ -357,7 +357,11 @@ ACCEPTED, nobody assigned, recorded as `TICKET_AUTO_RECEIVED`), appears on the k
 sound and a NEW highlight, and goes to the kitchen printer. The cook's only action is **✓ READY** (any
 kitchen employee; a conditional update, so two cooks tapping together can't complete it twice). READY
 records the employee and time on the ticket and its items, updates the customer's tracking and moves the
-ticket to the "Ready · waiting for pickup" rail, where **Picked up** is optional. The automatic receipt
+ticket to the "Ready · waiting for pickup" rail, where **Picked up** is optional. An accidental READY (or
+Picked up) can be undone **only by the Boss**: "↩ Undo READY (Boss)" on the kitchen screen asks for a
+reason, puts the ticket back in the queue as received (items too) and steps the customer's order back from
+Ready; within 12 h of READY, never for cancelled orders, payments untouched, logged in the order history
+(`TICKET_REOPENED`) and the staff audit log (`KITCHEN_READY_UNDONE`). Kitchen employees get 403. The automatic receipt
 does **not** accept, pay or ready the customer's order: until the counter accepts it or the kitchen marks it
 ready, the order and its kitchen ticket still show as *received* to the customer. The Barista can still
 cancel an order until the kitchen marks its food READY (then it needs the Boss); the kitchen screen

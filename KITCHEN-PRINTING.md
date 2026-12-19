@@ -1,8 +1,9 @@
 # Kitchen workflow, iPhone sound and automatic kitchen printing
 
 Report for the "Master kitchen workflow, iOS audio fix & automatic kitchen printing" request.
-Status: implemented and tested locally. **Not deployed. Migration 14 not applied to production**
-(waiting for the owner's approval).
+Status: deployed to production 2026-12-18 (commits 747db3b, 9b7c949). Migration 14 applied the same day
+with the owner's approval, after a backup in `backup_20261227` (see LAUNCH.md). The Boss-only READY
+correction and the sound-banner fix below were added afterwards.
 
 ## 1. iPhone custom MP3: root cause and fix
 
@@ -22,7 +23,10 @@ slider did nothing there.
 - Kitchen and Barista sounds stay independent: each board uses its own station sound or the
   employee's personal sound.
 - New on the kitchen screen: a large yellow "Tap here once to turn on order sounds" banner while sound
-  is still locked. Any tap on the screen unlocks it and the banner disappears.
+  is still locked. Any tap on the screen unlocks it and the banner disappears. The banner floats at the
+  bottom of the screen and never pushes content down. When it first shipped it sat in the page, so the
+  first finger-down of a shift removed it and moved every ticket up about 100 px mid-tap; a tap meant for
+  one ticket could land on another. A test now checks that the first tap moves nothing.
 
 **Honest limits.**
 - In a page that is open and in front, the custom MP3 plays after one tap per browser start.
@@ -77,6 +81,20 @@ The separate states stay separate:
   Older and historical tickets are never touched.
 - The Barista can still cancel until the kitchen marks the food READY; after that it needs the Boss.
   Before, the cutoff was when the kitchen started, a step that no longer exists.
+
+### Correcting an accidental READY (Boss only)
+- Only the Boss (ADMIN) sees "↩ Undo READY (Boss)", on the ready column and in the picked-up history.
+  The server refuses everyone else with 403, so a cook can never undo a completed ticket, even by
+  calling the API directly.
+- A reason is required (3–200 characters).
+- Allowed for a kitchen ticket that is READY or Picked up, within 12 h of READY, on an order that isn't
+  cancelled.
+- The ticket goes back to the kitchen queue as received and its items back to received. The ready and
+  picked-up stamps are cleared, and the customer's order steps back from Ready (or Completed).
+- Payment, totals, tips, tax and sales attribution are not touched. Nothing is reprinted.
+- It is a conditional update, so a double tap reopens once.
+- Logged as `TICKET_REOPENED` (with the reason) in the order history and `KITCHEN_READY_UNDONE` in the
+  staff audit log.
 
 ## 3. Kitchen screen redesign (`src/components/kitchen-board.tsx`)
 
@@ -217,7 +235,7 @@ as text), `status`.
 **Out of scope:** no change to payments, HST, rounding, settlements or the Barista workflow. Orders are
 never merged.
 
-## 6. Database changes: migration 14 (pending approval)
+## 6. Database changes: migration 14 (applied 2026-12-18)
 
 - File: `supabase/migrations/20261227000000_kitchen_printing.sql`
 - SHA-256: `2cfe129492d4ce4c468156b60a62db63c5343f34c8c1fdfe0496b474cc3b2fe2` (6,294 bytes, 109 lines)
@@ -262,12 +280,12 @@ Final local runs, demo mode (no production data touched):
 | `npm run build` | success |
 | `npm run test:unit` (11 suites, incl. new `print-format`: 24 checks) | all passed |
 | `npm run test:db` (all 14 migrations on PGlite) | 285 passed, 0 failed |
-| `tests/e2e/kitchen-printing.mjs` (new: real agent + simulated network printer) | 73 passed, 0 failed |
+| `tests/e2e/kitchen-printing.mjs` (new: real agent + simulated network printer, Boss-only undo) | 90 passed, 0 failed |
 | `tests/e2e/order-flow.mjs` | 121 passed, 0 failed |
 | `tests/e2e/launch-release.mjs` | 80 passed, 0 failed |
 | `tests/e2e/cash-tax.mjs` | 29 passed, 0 failed |
 | other `test:e2e` suites (regression, accounts, final features, payments/menu, promotions, personal sounds, station workflow) | all passed |
-| `tests/visual/kitchen-board.mjs` (new) | 34 passed, 0 failed |
+| `tests/visual/kitchen-board.mjs` (new, incl. Boss undo and "first tap moves nothing") | 40 passed, 0 failed |
 | `tests/visual/alert-sounds.mjs` | 12 passed, 0 failed |
 | `tests/visual/bar-order-type.mjs` | 29 passed, 0 failed |
 
@@ -302,8 +320,9 @@ other checks are unchanged.
   drivers) or network printers. A printer installed only in one user's profile may not be visible.
 - **Polling:** each agent makes one small HTTPS request every 4 s (about 21,600 a day). Prints start
   within about 4 s of the order.
-- **No undo for an accidental READY.** The Boss can still cancel or manage the order. Picked up is
-  optional; READY tickets stay in the ready rail until someone taps Picked up.
+- **Undo READY is Boss only** and limited to 12 h after READY. A kitchen employee who taps READY by
+  mistake asks the Boss. Picked up is optional; READY tickets stay in the ready rail until someone taps
+  Picked up.
 - **Background sound:** custom MP3s can't play while an iPhone is locked or the app is in the background.
   Web Push uses the system sound.
 - **A Boss on both boards uses one personal sound** for both.

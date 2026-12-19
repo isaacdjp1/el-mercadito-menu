@@ -1,4 +1,5 @@
 import "server-only";
+import { audit } from "./audit";
 import { isBarTable, orderTypeBilingual } from "@/lib/order-type";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -531,19 +532,24 @@ async function loadTicket(id: string) {
   return t;
 }
 
-export type TicketAction = "accept" | "start" | "ready_all" | "complete" | "reassign" | "ready" | "reprint";
+export type TicketAction = "accept" | "start" | "ready_all" | "complete" | "reassign" | "ready" | "reprint" | "reopen";
 
 export async function ticketAction(
   staff: StaffSession,
   ticketId: string,
   action: TicketAction,
-  opts: { toEmployeeId?: string } = {},
+  opts: { toEmployeeId?: string; reason?: string } = {},
 ) {
   const d = db();
   const t = await loadTicket(ticketId);
   assertStationAccess(staff, t.station);
   if (t.status === "CANCELLED") throw new HttpError(409, "This order was cancelled", "ORDER_CANCELLED");
   const now = new Date().toISOString();
+
+  if (action === "reopen") {
+    await reopenKitchenTicket(staff, t, opts.reason ?? "");
+    return;
+  }
 
   if (action === "reprint") {
     await reprintTicket(staff, t.id);
@@ -722,6 +728,42 @@ async function recompute(ticketId: string, employeeId: string | null) {
   await recomputeOrder(t.order_id, employeeId);
 }
 
+/**
+ * Boss-only correction of an accidental kitchen READY (or Picked up): the
+ * ticket goes back to the kitchen queue as received, its items back to
+ * received, and the order status is recomputed (it steps back from Ready).
+ * Kitchen employees cannot do this. Payments, totals and sales attribution
+ * are not touched. Recorded in the order history and the staff audit log.
+ */
+const REOPEN_WINDOW_MS = 12 * 3600_000;
+async function reopenKitchenTicket(staff: StaffSession, t: StationTicket, reason: string) {
+  if (staff.role !== "ADMIN") throw new HttpError(403, "Only the Boss can undo READY", "BOSS_ONLY");
+  if (t.station !== "KITCHEN") throw new HttpError(400, "Only kitchen tickets can be reopened", "KITCHEN_ONLY");
+  if (t.status !== "READY" && t.status !== "COMPLETED") throw new HttpError(409, "This ticket is not marked ready", "NOT_READY");
+  const why = reason.trim();
+  if (why.length < 3 || why.length > 200) throw new HttpError(400, "Please give a short reason (3–200 characters)", "REASON_REQUIRED");
+  if (!t.ready_at || Date.now() - Date.parse(t.ready_at) > REOPEN_WINDOW_MS)
+    throw new HttpError(409, "Only tickets marked ready in the last 12 hours can be reopened", "TOO_OLD");
+  const d = db();
+  const order = (await d.select("orders", { id: t.order_id }))[0];
+  if (!order || order.status === "CANCELLED") throw new HttpError(409, "This order was cancelled", "ORDER_CANCELLED");
+  // Conditional on the status we read: a double tap reopens once.
+  const won = await d.update(
+    "station_tickets",
+    { id: t.id, status: t.status },
+    { status: "ACCEPTED", ready_at: null, completed_at: null, completed_by: null, assigned_employee_id: null, started_at: null, started_by: null },
+  );
+  if (!won.length) throw new HttpError(409, "This ticket was already changed — refresh", "ALREADY_CHANGED");
+  const items = await d.update(
+    "order_items",
+    { ticket_id: t.id, status: { in: ["READY", "COMPLETED"] } },
+    { status: "ACCEPTED", ready_by: null, ready_at: null, completed_by: null, completed_at: null },
+  );
+  await log({ order_id: t.order_id, ticket_id: t.id, employee_id: staff.id, action: "TICKET_REOPENED", from_status: t.status, to_status: "ACCEPTED", details: why });
+  await audit(staff.id, staff.id, "KITCHEN_READY_UNDONE", { ticket_id: t.id, order_number: order.order_number, from: t.status, items: items.length, reason: why });
+  await recomputeOrder(t.order_id, staff.id);
+}
+
 async function recomputeOrder(orderId: string, employeeId: string | null) {
   const d = db();
   const order = (await d.select("orders", { id: orderId }))[0];
@@ -744,6 +786,8 @@ async function recomputeOrder(orderId: string, employeeId: string | null) {
   const now = new Date().toISOString();
   const patch: Partial<Order> = { status: next };
   if (next === "READY") patch.ready_at = order.ready_at ?? now;
+  // Only a Boss correction (undo READY) moves an order back.
+  if (rank[next] < rank.READY && (order.ready_at || order.completed_at)) Object.assign(patch, { ready_at: null, completed_at: null });
   if (next === "COMPLETED") Object.assign(patch, { completed_at: now, ready_at: order.ready_at ?? now });
   // A station accepting its ticket also accepts the order (once) and starts the estimate.
   if (rank[next] >= rank.ACCEPTED && !order.accepted_at) {

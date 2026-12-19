@@ -36,6 +36,8 @@ const food = (q, notes) => ({ productId: canuck.id, quantity: q, optionIds: defa
 
 const browser = await chromium.launch({ channel: "chrome", headless: true, args: ["--autoplay-policy=user-gesture-required"] });
 const cookie = await login("ana");
+const setLang = (c, language) => fetch(BASE + "/api/account/preferences", { method: "POST", headers: { cookie: c, "content-type": "application/json" }, body: JSON.stringify({ language }) });
+await setLang(cookie, "en"); // the Spanish step below saves the employee's language on the server
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 await ctx.addCookies(cookie.split("; ").map((c) => { const [name, ...v] = c.split("="); return { name, value: v.join("="), url: BASE }; }));
 await ctx.addInitScript(() => { if (!sessionStorage.getItem("__langSet")) { localStorage.setItem("em_lang", "en"); localStorage.setItem("em_staff_lang", "en"); sessionStorage.setItem("__langSet", "1"); } window.__alerts = []; window.addEventListener("em-alert-sound", (e) => window.__alerts.push(e.detail)); });
@@ -48,9 +50,14 @@ await page.waitForSelector('[data-testid="kitchen-board"]');
 await page.waitForFunction(() => document.querySelector('[data-testid="kitchen-board"]')?.innerText.includes("To prepare"));
 ok(await page.locator('[data-testid="sound-banner"]').isVisible(), "before any tap: a clear “tap once to turn on order sounds” step is shown");
 ok((await page.locator('[data-testid="ticket-accept"]').count()) === 0, "no Accept button on the kitchen screen");
+await page.waitForSelector('[data-testid="kitchen-ticket"]'); // board data loaded (the demo always has open tickets here)
+const firstTop = async () => page.evaluate(() => Math.round(document.querySelector('[data-testid="kitchen-ticket"]').getBoundingClientRect().top + window.scrollY));
+const topBefore = await firstTop();
 await page.locator('[data-testid="sound-banner"]').click();
 await page.waitForFunction(() => !document.querySelector('[data-testid="sound-banner"]'), null, { timeout: 5000 }).catch(() => {});
 ok(!(await page.locator('[data-testid="sound-banner"]').isVisible().catch(() => false)), "one tap turns sounds on and the banner goes away");
+const topAfter = await firstTop();
+ok(topBefore === topAfter, "hiding the banner moves nothing on screen (a first tap can never land on another ticket)", { topBefore, topAfter });
 await page.evaluate(() => (window.__alerts = []));
 const placed = await order([food(2, "No onions — allergy"), { productId: latte.id, quantity: 1, optionIds: defaults(latte), extras: [], notes: null }], { notes: "Celiac: gluten-free bread" });
 const card = page.locator(`[data-testid="kitchen-ticket"][data-order="${placed.orderNumber}"]`);
@@ -76,6 +83,30 @@ if (SHOTS) await page.screenshot({ path: `${SHOTS}/kitchen-first-1280x800.png` }
 await card.locator('[data-testid="kitchen-ready"]').click();
 await page.locator(`[data-testid="ready-ticket"][data-order="${placed.orderNumber}"]`).waitFor({ timeout: 10000 });
 ok((await card.count()) === 0, "READY: leaves the preparation queue and moves to the ready rail");
+console.log("■ Undo READY: Boss only");
+ok((await page.locator('[data-testid="undo-ready"]').count()) === 0, "the cook sees no Undo READY button");
+{
+  const bctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const bc = await login("boss");
+  await bctx.addCookies(bc.split("; ").map((c) => { const [name, ...v] = c.split("="); return { name, value: v.join("="), url: BASE }; }));
+  const bp = await bctx.newPage();
+  await bp.goto(BASE + "/kitchen", { waitUntil: "load" });
+  const rt = bp.locator(`[data-testid="ready-ticket"][data-order="${placed.orderNumber}"]`);
+  await rt.waitFor({ timeout: 15000 });
+  ok((await rt.locator('[data-testid="undo-ready"]').count()) === 1, "the Boss sees Undo READY on ready tickets");
+  bp.once("dialog", (d) => d.accept("Marked ready by mistake"));
+  const resp = bp.waitForResponse((r) => r.url().includes("/api/tickets/") && r.request().method() === "POST", { timeout: 10000 }).catch(() => null);
+  await rt.locator('[data-testid="undo-ready"]').click();
+  const rr = await resp;
+  ok(rr && rr.status() === 200, "undo request accepted", rr ? `${rr.status()} ${await rr.text()}` : "no request sent");
+  await bp.locator(`[data-testid="kitchen-ticket"][data-order="${placed.orderNumber}"]`).waitFor({ timeout: 10000 });
+  ok(true, "after the Boss gives a reason the ticket is back in the kitchen queue");
+  await page.locator(`[data-testid="kitchen-ticket"][data-order="${placed.orderNumber}"]`).waitFor({ timeout: 20000 });
+  ok(true, "…and on the cook's screen too, live");
+  await bctx.close();
+}
+await page.locator(`[data-testid="kitchen-ticket"][data-order="${placed.orderNumber}"] [data-testid="kitchen-ready"]`).click();
+await page.locator(`[data-testid="ready-ticket"][data-order="${placed.orderNumber}"]`).waitFor({ timeout: 10000 });
 const others = await Promise.all([1, 2, 3, 4, 5].map((n) => order([food(n % 3 + 1, n % 2 ? "Extra hot sauce on the side" : null)])));
 if (barCode) others.push(await order([food(1, null)], { orderType: "TAKEAWAY" }, barCode));
 await page.locator(`[data-testid="kitchen-ticket"][data-order="${others.at(-1).orderNumber}"]`).waitFor({ timeout: 20000 });
@@ -142,6 +173,7 @@ for (const [w, h] of [[390, 844], [768, 1024], [1280, 900]]) {
 const list = await (await fetch(BASE + "/api/admin/printers", { headers: { cookie: boss } })).json();
 for (const d of list.devices.filter((x) => x.name === "Kitchen printer (test)")) await fetch(`${BASE}/api/admin/printers/${d.id}`, { method: "POST", headers: { cookie: boss, "content-type": "application/json" }, body: JSON.stringify({ action: "revoke" }) });
 
+await setLang(cookie, "en");
 await browser.close();
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

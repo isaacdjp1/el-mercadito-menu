@@ -108,9 +108,10 @@ export function StationBoard({
     }
   };
   // The employee's own changes are never announced back to them.
-  const ticketAct = (t: TicketView, action: string, toEmployeeId?: string) => {
+  const ticketAct = (t: TicketView, action: string, toEmployeeId?: string, reason?: string) => {
     markOwn(t.id);
-    return act(`${t.id}:${action}`, `/api/tickets/${t.id}`, { action, toEmployeeId }, action === "reprint" ? L.kitchen.reprinted : undefined);
+    const ok = action === "reprint" ? L.kitchen.reprinted : action === "reopen" ? L.kitchen.undone(t.order_number) : undefined;
+    return act(`${t.id}:${action}`, `/api/tickets/${t.id}`, { action, toEmployeeId, reason }, ok);
   };
   const itemAct = (i: OrderItem, action: string) => {
     if (i.ticket_id) markOwn(i.ticket_id);
@@ -260,7 +261,8 @@ export function StationBoard({
           now={now}
           fresh={fresh}
           busy={busy}
-          onTicket={(t, action) => ticketAct(t, action)}
+          onTicket={(t, action, reason) => ticketAct(t, action, undefined, reason)}
+          canCorrect={staff.role === "ADMIN"}
           L={L}
           lang={lang}
           soundUrl={alerts.soundUrl}

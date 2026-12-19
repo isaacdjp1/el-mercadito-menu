@@ -61,12 +61,14 @@ Demo data is reset to a clean state (6 accounts, 6 tables, menu, no orders, paym
   and items unchanged, no historical order has a type, check constraint present, `place_order` stores the
   type and is still server-only. Production already has an active table named `BAR` (No. 9).
   Backup can be dropped after review: `drop schema backup_20261226 cascade;`
-- [ ] Migration 14 `supabase/migrations/20261227000000_kitchen_printing.sql` (kitchen printing: new
-  `print_devices` and `print_jobs` tables only) — **pending owner approval**. SHA-256
-  `2cfe129492d4ce4c468156b60a62db63c5343f34c8c1fdfe0496b474cc3b2fe2` (6,294 bytes). It creates new tables and
-  touches no existing row; back up `orders`, `station_tickets`, `order_items` first anyway (see
-  KITCHEN-PRINTING.md). The kitchen auto-receipt and READY flow need no migration; until it is applied,
-  Admin → Devices & Printers explains that printing is not set up yet and orders work normally.
+- [x] Migration 14 `supabase/migrations/20261227000000_kitchen_printing.sql` (kitchen printing: new
+  `print_devices` and `print_jobs` tables only) applied 2026-12-18, approved by the owner, after a backup of
+  orders, station_tickets and order_items in the private schema `backup_20261227` (RLS on; 15 / 17 / 17 rows,
+  content fingerprints identical to the live tables). Verified byte-for-byte in the SQL editor (SHA-256
+  2cfe1294…b2fe2, 6,294 bytes). After: orders, tickets, items, payments (9) and settlements unchanged
+  (same counts and md5 fingerprints as before); both tables exist and are empty, RLS on, no anon /
+  authenticated privileges, kitchen-only trigger and KITCHEN station check present, function not executable
+  by browsers. All backup schemas kept (`backup_20261224` … `backup_20261227`).
 - [ ] Staff devices: each Barista / Kitchen phone → ☰ → sound → "Notifications on this device" (iPhone: from
   the Home Screen app). Delivery to a real phone must be checked on the device itself.
 - [ ] Boss: price modifiers/flavours as wanted in Admin → Menu; grant "Can change prices" only to whom it

@@ -34,14 +34,16 @@ export function KitchenBoard({
   L,
   lang,
   soundUrl,
+  canCorrect = false,
 }: {
+  canCorrect?: boolean;
   tickets: TicketView[];
   printers: KitchenPrinter[];
   names: Record<string, string>;
   now: number;
   fresh: Set<string>;
   busy: string | null;
-  onTicket: (t: TicketView, action: string) => Promise<void> | void;
+  onTicket: (t: TicketView, action: string, reason?: string) => Promise<void> | void;
   L: StaffDict;
   lang: Lang;
   soundUrl: string | null;
@@ -52,9 +54,14 @@ export function KitchenBoard({
   const ready = tickets.filter((t) => t.status === "READY").sort((a, b) => (b.ready_at ?? "").localeCompare(a.ready_at ?? ""));
   const done = tickets.filter((t) => t.status === "COMPLETED");
   const canPrint = printers.some((p) => p.paired);
+  // Boss only (the server checks it too): put a ticket marked READY by mistake back in the queue.
+  const undo = (t: TicketView) => {
+    const reason = window.prompt(K.undoPrompt(t.order_number));
+    if (reason && reason.trim()) void onTicket(t, "reopen", reason.trim());
+  };
 
   return (
-    <div className="p-3 sm:p-5" data-testid="kitchen-board">
+    <div className="p-3 pb-32 sm:p-5 sm:pb-32" data-testid="kitchen-board">
       <SoundBanner K={K} soundUrl={soundUrl} />
       {printers.length > 0 && (
         <div className="mb-3 flex flex-wrap gap-2" data-testid="printer-status">
@@ -115,9 +122,16 @@ export function KitchenBoard({
                       {t.assigned_employee_id && names[t.assigned_employee_id] ? ` · ${names[t.assigned_employee_id]}` : ""}
                     </p>
                   </div>
-                  <button className="btn-ghost btn-sm shrink-0" disabled={!!busy} onClick={() => onTicket(t, "complete")} data-testid="picked-up">
-                    {K.pickedUp}
-                  </button>
+                  <div className="flex shrink-0 flex-col items-end gap-1.5">
+                    <button className="btn-ghost btn-sm" disabled={!!busy} onClick={() => onTicket(t, "complete")} data-testid="picked-up">
+                      {K.pickedUp}
+                    </button>
+                    {canCorrect && (
+                      <button className="text-xs font-semibold text-st-cancel underline underline-offset-2" disabled={!!busy} onClick={() => undo(t)} data-testid="undo-ready">
+                        {K.undoReady}
+                      </button>
+                    )}
+                  </div>
                 </li>
               ))}
             </ul>
@@ -132,8 +146,15 @@ export function KitchenBoard({
         {showDone && (
           <ul className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))] gap-2">
             {done.map((t) => (
-              <li key={t.id} className="rounded-xl bg-white/70 px-4 py-2.5 text-sm text-ink-3">
-                <b className="text-ink tabular-nums">#{t.order_number}</b> · {t.table_name.replace(/^Table/, L.common.table)} · {clock(t.completed_at)}
+              <li key={t.id} data-testid="done-ticket" data-order={t.order_number} className="flex items-center justify-between gap-2 rounded-xl bg-white/70 px-4 py-2.5 text-sm text-ink-3">
+                <span>
+                  <b className="text-ink tabular-nums">#{t.order_number}</b> · {t.table_name.replace(/^Table/, L.common.table)} · {clock(t.completed_at)}
+                </span>
+                {canCorrect && (
+                  <button className="shrink-0 text-xs font-semibold text-st-cancel underline underline-offset-2" disabled={!!busy} onClick={() => undo(t)} data-testid="undo-ready">
+                    {K.undoReady}
+                  </button>
+                )}
               </li>
             ))}
           </ul>
@@ -294,7 +315,10 @@ function SoundBanner({ K, soundUrl }: { K: StaffDict["kitchen"]; soundUrl: strin
       onClick={async () => {
         if (await unlockAudio()) await playAlert("new", soundUrl, { force: true });
       }}
-      className="mb-4 block w-full rounded-2xl bg-amber-400 px-5 py-4 text-left text-ink shadow-sm"
+      // Floating, not in the page flow: the first tap anywhere unlocks sound and
+      // hides this banner, and nothing may move under the finger (a shift there
+      // could turn a tap into READY on a different ticket).
+      className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto block max-w-3xl rounded-2xl bg-amber-400 px-5 py-4 text-left text-ink shadow-lg ring-1 ring-ink/10"
     >
       <span className="block text-xl font-extrabold">{K.soundBanner}</span>
       <span className="mt-0.5 block text-sm font-medium text-ink/80">{K.soundBannerHint}</span>
